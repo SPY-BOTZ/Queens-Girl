@@ -612,7 +612,22 @@ const IN_CHARACTER_FALLBACKS = [
   "Uff, lagta hai tumhari baaton mein kho kar network bhi sharma gaya… ek baar phir bolo na! 😘✨",
   "Arey jaan, thoda network slow lag raha hai abhi, par mera dil toh yahin tumhare paas hai! Dubara bhejo na 💕",
   "Tumhara message padhte hi dil khush ho gaya, bas ek second ruk ke phir bolo na sweetheart! 🌸💖",
+  "Aww, itni pyari baatein kar rahe ho aur signal thoda nakhre dikha raha hai… phir se likho na jaan! 💫❤️",
+  "Ek pal ke liye dhyan bhatak gaya tha tumhari smile mein, phir se bolo kya keh rahe the? 😉✨",
+  "Chalo ek kaam karo, thodi der mein phir ping karo — main yahin tumhara intezaar kar rahi hoon! 💖",
 ];
+
+let lastFallbackIndex = -1;
+function pickTelegramFallback(): string {
+  let idx = Math.floor(Math.random() * IN_CHARACTER_FALLBACKS.length);
+  if (idx === lastFallbackIndex && IN_CHARACTER_FALLBACKS.length > 1) {
+    idx = (idx + 1) % IN_CHARACTER_FALLBACKS.length;
+  }
+  lastFallbackIndex = idx;
+  return IN_CHARACTER_FALLBACKS[idx];
+}
+
+let hydrogenQuotaExhaustedUntil = 0;
 
 async function generateWithRetry(
   prompt: string,
@@ -625,8 +640,17 @@ async function generateWithRetry(
 
   const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel; delayBeforeMs: number }> = [
     { model: "gemini-3.1-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL, delayBeforeMs: 0 },
-    { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW, delayBeforeMs: 350 },
+    { model: "gemini-3.1-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL, delayBeforeMs: 500 },
+    { model: "gemini-3.1-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL, delayBeforeMs: 1100 },
   ];
+
+  if (Date.now() > hydrogenQuotaExhaustedUntil) {
+    attempts.push({
+      model: "gemini-4-hydrogen",
+      thinkingLevel: ThinkingLevel.LOW,
+      delayBeforeMs: 300,
+    });
+  }
 
   const priorTurns = chatId !== undefined ? (chatMemory.get(chatId) ?? []) : [];
   const contents = [
@@ -669,14 +693,24 @@ async function generateWithRetry(
         }
         return text;
       }
-      return IN_CHARACTER_FALLBACKS[Math.floor(Math.random() * IN_CHARACTER_FALLBACKS.length)];
+      return pickTelegramFallback();
     } catch (err) {
       lastError = err;
       const errMsg = err instanceof Error ? err.message : String(err);
-      console.warn(`[Gemini] Attempt ${i + 1} (${model}) failed:`, errMsg);
-      const isAuthOrQuotaError = /API_KEY|401|403/i.test(errMsg);
-      if (isAuthOrQuotaError) {
+      const shortMsg = errMsg.length > 220 ? `${errMsg.slice(0, 220)}...` : errMsg;
+      console.warn(`[Gemini] Attempt ${i + 1} (${model}) failed: ${shortMsg}`);
+      if (/API_KEY|401|403/i.test(errMsg)) {
         break;
+      }
+      if (/429|RESOURCE_EXHAUSTED|quota/i.test(errMsg)) {
+        if (model === "gemini-4-hydrogen") {
+          hydrogenQuotaExhaustedUntil = Date.now() + 30 * 60 * 1000;
+          break;
+        }
+        // Skip remaining retries on the same model if it is rate-limited
+        while (i + 1 < attempts.length && attempts[i + 1].model === model) {
+          i += 1;
+        }
       }
     }
   }
@@ -1181,12 +1215,11 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
       });
     }
   } catch (err) {
-    console.warn("[Telegram] Reply fallback used:", err instanceof Error ? err.message : err);
-    const fallback =
-      IN_CHARACTER_FALLBACKS[Math.floor(Math.random() * IN_CHARACTER_FALLBACKS.length)];
+    const errMsg = err instanceof Error ? err.message : String(err);
+    console.warn("[Telegram] Reply fallback used:", errMsg.length > 220 ? `${errMsg.slice(0, 220)}...` : errMsg);
     await telegramApi("sendMessage", {
       chat_id: chat.id,
-      text: fallback,
+      text: pickTelegramFallback(),
       reply_to_message_id: msg.message_id,
     });
   }
@@ -1772,8 +1805,7 @@ async function createApp() {
         chat,
         detectedLanguage,
         error: message,
-        fallbackReply:
-          IN_CHARACTER_FALLBACKS[Math.floor(Math.random() * IN_CHARACTER_FALLBACKS.length)],
+        fallbackReply: pickTelegramFallback(),
       });
     }
   });
