@@ -50,10 +50,24 @@ broadcast - Admin only: send an announcement to all tracked users and groups
 
 ---
 
-## Deploying `bot.py` on Koyeb (One-Shot Setup)
+## Deploying on Koyeb
+
+### Option 1: Full Repo (`BhashaBot Studio` — Node.js + Live Bot)
+
+If deploying this entire GitHub repository directly:
+
+- **Builder:** `Buildpack` (or `Dockerfile` — a `Dockerfile` is included in the root)
+- **Build Command (Buildpack):** `npm install && npm run build`
+- **Run Command (Buildpack):** `npm start`
+- **Exposed Port:** `3000` (Health check path: `/api/health` or `/`)
+- **Environment Variables:** `GEMINI_API_KEY`, `BOT_TOKEN`, `ADMIN_ID`
+
+### Option 2: Standalone Python Bot (`bot.py`)
+
+If deploying only the Python files (`bot.py`, `requirements.txt`, `Procfile`):
 
 1. Push `bot.py`, `requirements.txt`, `Procfile`, and `README.md` to your GitHub repository.
-2. Create a new **Web Service** on Koyeb and connect the repository.
+2. Create a new **Web Service** on Koyeb with **Builder = Buildpack**.
 3. Configure the service settings:
    - **Build Command:** `pip install -r requirements.txt`
    - **Run Command:** `python bot.py`
