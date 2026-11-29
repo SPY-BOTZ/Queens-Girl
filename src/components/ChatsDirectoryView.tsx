@@ -1,0 +1,369 @@
+import { useState, useMemo } from "react";
+import { Search, Plus, Trash2, Users, User, Download } from "lucide-react";
+import type { BotStatus, ChatType, TrackedChat } from "../types/bot";
+
+interface ChatsDirectoryViewProps {
+  chats: TrackedChat[];
+  status: BotStatus | null;
+  loading: boolean;
+  onRefreshData: () => Promise<void>;
+}
+
+type FilterType = "all" | "groups" | "private";
+
+export function ChatsDirectoryView({
+  chats,
+  status,
+  loading,
+  onRefreshData,
+}: ChatsDirectoryViewProps) {
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<FilterType>("all");
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [title, setTitle] = useState("");
+  const [username, setUsername] = useState("");
+  const [chatType, setChatType] = useState<ChatType>("supergroup");
+  const [customId, setCustomId] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const filteredChats = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return chats.filter((chat) => {
+      if (filter === "groups" && chat.type === "private") return false;
+      if (filter === "private" && chat.type !== "private") return false;
+      if (!q) return true;
+      return (
+        chat.title.toLowerCase().includes(q) ||
+        String(chat.id).includes(q) ||
+        (chat.username && chat.username.toLowerCase().includes(q)) ||
+        (chat.lastLanguage && chat.lastLanguage.toLowerCase().includes(q))
+      );
+    });
+  }, [chats, filter, search]);
+
+  const totalMessages = useMemo(
+    () => chats.reduce((acc, c) => acc + c.messageCount, 0),
+    [chats]
+  );
+
+  async function handleAddChat(e: React.FormEvent) {
+    e.preventDefault();
+    if (!title.trim()) return;
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const parsedId = customId.trim() ? Number(customId.trim()) : undefined;
+      const res = await fetch("/api/chats", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: parsedId,
+          type: chatType,
+          title: title.trim(),
+          username: username.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || "Unable to add chat.");
+      } else {
+        setTitle("");
+        setUsername("");
+        setCustomId("");
+        setShowAddForm(false);
+        await onRefreshData();
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleDelete(id: number) {
+    await fetch(`/api/chats/${id}`, { method: "DELETE" });
+    await onRefreshData();
+  }
+
+  function handleExportJson() {
+    const blob = new Blob([JSON.stringify(chats, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "tracked_telegram_chats.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* 4-Column Metric Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 bg-white border border-slate-200 rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+        <div className="p-4">
+          <p className="text-xs font-medium text-slate-500">Tracked Groups</p>
+          <p className="mt-1 text-2xl font-semibold font-mono tabular-nums text-slate-900">
+            {status?.trackedGroups ?? chats.filter((c) => c.type !== "private").length}
+          </p>
+          <p className="mt-0.5 text-xs text-slate-500">groups_col collection</p>
+        </div>
+        <div className="p-4">
+          <p className="text-xs font-medium text-slate-500">Tracked Users</p>
+          <p className="mt-1 text-2xl font-semibold font-mono tabular-nums text-slate-900">
+            {status?.trackedUsers ?? chats.filter((c) => c.type === "private").length}
+          </p>
+          <p className="mt-0.5 text-xs text-slate-500">users_col collection</p>
+        </div>
+        <div className="p-4">
+          <p className="text-xs font-medium text-slate-500">Processed Messages</p>
+          <p className="mt-1 text-2xl font-semibold font-mono tabular-nums text-slate-900">
+            {totalMessages}
+          </p>
+          <p className="mt-0.5 text-xs text-slate-500">Across all tracked chats</p>
+        </div>
+        <div className="p-4">
+          <p className="text-xs font-medium text-slate-500">Telegram Runner</p>
+          <p className="mt-1 text-base font-semibold text-slate-900">
+            {status?.telegramConnected
+              ? `Live (@${status.telegramBotUsername})`
+              : "Simulator Mode"}
+          </p>
+          <p className="mt-0.5 text-xs text-slate-500">
+            {status?.telegramConnected
+              ? "Long-polling active via BOT_TOKEN"
+              : "Set BOT_TOKEN in secrets for live polling"}
+          </p>
+        </div>
+      </div>
+
+      {/* Controls & Table Card */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search title, ID, or language..."
+                className="pl-9 pr-3 py-1.5 w-64 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:border-sky-600"
+              />
+            </div>
+
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              {(
+                [
+                  { id: "all", label: "All Chats" },
+                  { id: "groups", label: "Groups" },
+                  { id: "private", label: "Private Users" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilter(tab.id)}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    filter === tab.id
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportJson}
+              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddForm((v) => !v)}
+              className="px-3 py-1.5 text-xs font-medium text-white bg-sky-600 rounded-lg hover:bg-sky-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Register Chat
+            </button>
+          </div>
+        </div>
+
+        {showAddForm && (
+          <form
+            onSubmit={handleAddChat}
+            className="p-4 bg-slate-50 border-b border-slate-200 grid grid-cols-1 md:grid-cols-5 gap-3 items-end"
+          >
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Chat Type
+              </label>
+              <select
+                value={chatType}
+                onChange={(e) => setChatType(e.target.value as ChatType)}
+                className="w-full px-3 py-1.5 text-sm bg-white border border-slate-200 rounded-lg"
+              >
+                <option value="supergroup">Supergroup</option>
+                <option value="group">Group</option>
+                <option value="private">Private User</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Title / First Name
+              </label>
+              <input
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g. Delhi Founders"
+                className="w-full px-3 py-1.5 text-sm bg-white border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Username (Optional)
+              </label>
+              <input
+                type="text"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="@handle"
+                className="w-full px-3 py-1.5 text-sm bg-white border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Numeric ID (Optional)
+              </label>
+              <input
+                type="text"
+                value={customId}
+                onChange={(e) => setCustomId(e.target.value)}
+                placeholder="Auto-generated"
+                className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={submitting}
+                className="px-4 py-1.5 text-sm font-medium bg-sky-600 text-white rounded-lg hover:bg-sky-700 cursor-pointer"
+              >
+                {submitting ? "Adding..." : "Save"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAddForm(false)}
+                className="px-3 py-1.5 text-sm text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+            {errorMsg && (
+              <p className="md:col-span-5 text-xs text-red-700">{errorMsg}</p>
+            )}
+          </form>
+        )}
+
+        {loading ? (
+          <div className="p-6 space-y-3">
+            {[1, 2, 3, 4].map((row) => (
+              <div key={row} className="h-10 bg-slate-100 rounded-md animate-pulse" />
+            ))}
+          </div>
+        ) : filteredChats.length === 0 ? (
+          <div className="py-12 px-4 text-center">
+            <p className="text-sm font-medium text-slate-900">No matching chats found</p>
+            <p className="text-xs text-slate-500 mt-1">
+              Adjust your search filter or register a new simulated group or user.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setSearch("");
+                setFilter("all");
+              }}
+              className="mt-4 px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+            >
+              Reset Filters
+            </button>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <th className="py-2.5 px-4">Chat Title / User</th>
+                  <th className="py-2.5 px-4">Chat ID</th>
+                  <th className="py-2.5 px-4">Type</th>
+                  <th className="py-2.5 px-4">Source</th>
+                  <th className="py-2.5 px-4">Last Language</th>
+                  <th className="py-2.5 px-4 text-right">Messages</th>
+                  <th className="py-2.5 px-4 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {filteredChats.map((chat) => (
+                  <tr key={chat.id} className="hover:bg-slate-50/80 transition-colors">
+                    <td className="py-2.5 px-4">
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-slate-400">
+                          {chat.type === "private" ? (
+                            <User className="w-4 h-4" />
+                          ) : (
+                            <Users className="w-4 h-4" />
+                          )}
+                        </span>
+                        <div>
+                          <p className="font-medium text-slate-900">{chat.title}</p>
+                          {chat.username && (
+                            <p className="text-xs font-mono text-slate-500">
+                              @{chat.username}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-xs tabular-nums text-slate-600">
+                      {chat.id}
+                    </td>
+                    <td className="py-2.5 px-4 text-xs text-slate-700 capitalize">
+                      {chat.type}
+                    </td>
+                    <td className="py-2.5 px-4 text-xs text-slate-600">
+                      {chat.source === "telegram" ? "Live Telegram" : "Simulator"}
+                    </td>
+                    <td className="py-2.5 px-4 text-xs text-slate-700">
+                      {chat.lastLanguage || "—"}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono text-xs tabular-nums text-slate-900">
+                      {chat.messageCount}
+                    </td>
+                    <td className="py-2.5 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => void handleDelete(chat.id)}
+                        title="Remove chat"
+                        className="p-1.5 text-slate-400 hover:text-red-600 rounded-md transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

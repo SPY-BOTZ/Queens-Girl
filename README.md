@@ -1,11 +1,79 @@
-<div align="center">
+# BhashaBot — All-Language Telegram Group AI Bot
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+A multilingual Telegram Group & Private AI Assistant powered by Google Gemini. It automatically replies in the exact same language and script used by the user (Hindi, Hinglish, Bengali, Tamil, English, and more), greets newly joined group members with group rules, sends scheduled romantic Hinglish messages to tracked groups every 20 minutes, and supports admin-only `/broadcast` announcements.
 
-  <h1>Built with AI Studio</h2>
+---
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Bot Commands & Automatic Handlers
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+| Command / Event | Access | Description |
+| :--- | :--- | :--- |
+| `/start` | All users | Registers the user, sends the Hinglish welcome introduction, and displays an **Add to Your Group** inline button (`https://t.me/<bot_username>?startgroup=true`). |
+| `/broadcast <message>` | Admin only (`ADMIN_ID`) | Broadcasts `<message>` to all deduplicated tracked users (`users_col`) and groups (`groups_col`) with a `0.05s` rate-limit delay and returns `Sent` / `Failed` counts. |
+| `NEW_CHAT_MEMBERS` | Automatic (Groups) | Registers the group in `groups_col` and welcomes each new member with the complete Gate.io community rules followed by the admin's ex persona greeting. |
+| Any text message (non-command) | Automatic (Groups & DMs) | Tracks the user/group and replies in the exact same language and script as the user's message using Gemini. |
+| Scheduled Romantic SMS | Automatic (Every 20 min) | Sends a fresh Hinglish romantic SMS / shayari to all tracked groups every `ROMANTIC_INTERVAL_MINUTES` (default: `20` minutes). |
 
-</div>
+### BotFather Command List (Optional `/setcommands`)
+
+Paste this into `@BotFather` under **Edit Bot -> Edit Commands**:
+
+```text
+start - Start the bot and get the Add to Group link
+broadcast - Admin only: send an announcement to all tracked users and groups
+```
+
+---
+
+## Environment Variables
+
+### Python Telegram Bot (`bot.py`) — Koyeb / VPS
+
+| Variable | Required | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `BOT_TOKEN` | Yes | — | Telegram Bot API token obtained from `@BotFather`. |
+| `GEMINI_API_KEY` | Yes | — | Google Gemini API key for multilingual replies and romantic SMS generation. |
+| `MONGO_URI` | Yes | — | MongoDB connection string (`telegram_ai_bot` database with `users` and `groups` collections). |
+| `ADMIN_ID` | Yes | `0` | Numeric Telegram User ID allowed to execute `/broadcast`. |
+| `PORT` | No | `8000` | Port bound by the built-in HTTP health-check server (`0.0.0.0:$PORT`, path `/`). |
+| `ROMANTIC_INTERVAL_MINUTES` | No | `20` | Interval in minutes between automatic romantic group messages. |
+
+### Web Studio (`server.ts`) — BhashaBot Studio
+
+| Variable | Required | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `GEMINI_API_KEY` | Yes | — | Server-side Gemini API key used by `/api/bot/message` and `/api/bot/romantic`. |
+| `BOT_TOKEN` | No | — | Optional Telegram Bot token to run live polling directly from the Express server. |
+| `ADMIN_ID` | No | `0` | Numeric Telegram User ID authorized for `/broadcast` when live polling is enabled. |
+| `PORT` | No | `3000` | HTTP port for the Express + Vite full-stack server. |
+| `APP_URL` | No | — | Hosted application URL injected at runtime. |
+
+---
+
+## Deploying `bot.py` on Koyeb (One-Shot Setup)
+
+1. Push `bot.py`, `requirements.txt`, `Procfile`, and `README.md` to your GitHub repository.
+2. Create a new **Web Service** on Koyeb and connect the repository.
+3. Configure the service settings:
+   - **Build Command:** `pip install -r requirements.txt`
+   - **Run Command:** `python bot.py`
+   - **Exposed Port:** `8000` (HTTP health check path: `/`)
+4. Add all required environment variables (`BOT_TOKEN`, `GEMINI_API_KEY`, `MONGO_URI`, `ADMIN_ID`, `PORT=8000`, `ROMANTIC_INTERVAL_MINUTES=20`).
+5. Click **Deploy**.
+
+---
+
+## Local Development
+
+### Run the Web Studio (`BhashaBot Studio`)
+```bash
+npm install
+npm run dev
+```
+
+### Run the Standalone Python Bot (`bot.py`)
+```bash
+pip install -r requirements.txt
+cp .env.example .env
+python bot.py
+```

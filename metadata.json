@@ -1,0 +1,6 @@
+{
+  "name": "BhashaBot Studio",
+  "description": "Multilingual Telegram Group AI Bot simulator, broadcast console, and formatted Python bot deployment workspace powered by Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
