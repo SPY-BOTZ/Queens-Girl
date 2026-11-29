@@ -6,7 +6,13 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
-import type { BroadcastRecord, ChatType, TrackedChat } from "./src/types/bot.ts";
+import type {
+  BroadcastRecord,
+  ChatType,
+  MemberAdditionLog,
+  MemberStat,
+  TrackedChat,
+} from "./src/types/bot.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -150,6 +156,424 @@ const broadcastHistory: BroadcastRecord[] = [
     createdAt: new Date(Date.now() - 86400000).toISOString(),
   },
 ];
+
+const memberStats = new Map<string, MemberStat>([
+  [
+    "-1001849201124:51234901",
+    {
+      userId: 51234901,
+      name: "Rohan Verma",
+      username: "rohan_v",
+      chatId: -1001849201124,
+      chatTitle: "Mumbai Tech & Startups",
+      messageCount: 9,
+      addedCount: 2,
+      addedMembers: [
+        {
+          id: 88120341,
+          name: "Priya Nair",
+          username: "priya_n",
+          addedAt: new Date(Date.now() - 7200000).toISOString(),
+        },
+        {
+          id: 88120342,
+          name: "Kabir Singh",
+          addedAt: new Date(Date.now() - 3600000).toISOString(),
+        },
+      ],
+      addedByName: "Admin User",
+      joinedAt: new Date(Date.now() - 86400000 * 3).toISOString(),
+      lastActiveAt: new Date(Date.now() - 600000).toISOString(),
+    },
+  ],
+  [
+    "-1001849201124:88120341",
+    {
+      userId: 88120341,
+      name: "Priya Nair",
+      username: "priya_n",
+      chatId: -1001849201124,
+      chatTitle: "Mumbai Tech & Startups",
+      messageCount: 5,
+      addedCount: 0,
+      addedMembers: [],
+      addedByUserId: 51234901,
+      addedByName: "Rohan Verma",
+      addedByUsername: "rohan_v",
+      joinedAt: new Date(Date.now() - 7200000).toISOString(),
+      lastActiveAt: new Date(Date.now() - 1800000).toISOString(),
+    },
+  ],
+]);
+
+const memberAdditions: MemberAdditionLog[] = [
+  {
+    id: "add-seed-2",
+    chatId: -1001849201124,
+    chatTitle: "Mumbai Tech & Startups",
+    addedByUserId: 51234901,
+    addedByName: "Rohan Verma",
+    addedByUsername: "rohan_v",
+    memberUserId: 88120342,
+    memberName: "Kabir Singh",
+    addedAt: new Date(Date.now() - 3600000).toISOString(),
+  },
+  {
+    id: "add-seed-1",
+    chatId: -1001849201124,
+    chatTitle: "Mumbai Tech & Startups",
+    addedByUserId: 51234901,
+    addedByName: "Rohan Verma",
+    addedByUsername: "rohan_v",
+    memberUserId: 88120341,
+    memberName: "Priya Nair",
+    memberUsername: "priya_n",
+    addedAt: new Date(Date.now() - 7200000).toISOString(),
+  },
+];
+
+function memberKey(chatId: number, userId: number): string {
+  return `${chatId}:${userId}`;
+}
+
+function formatUserLabel(name: string, username?: string): string {
+  return username ? `${name} (@${username})` : name;
+}
+
+function upsertMemberActivity(params: {
+  chatId: number;
+  chatTitle: string;
+  userId: number;
+  name: string;
+  username?: string;
+  incrementMessage?: boolean;
+}): MemberStat {
+  const key = memberKey(params.chatId, params.userId);
+  const existing = memberStats.get(key);
+  const ts = nowIso();
+  const updated: MemberStat = {
+    userId: params.userId,
+    name: params.name.trim() || existing?.name || `User ${params.userId}`,
+    username: params.username ?? existing?.username,
+    chatId: params.chatId,
+    chatTitle: params.chatTitle.trim() || existing?.chatTitle || `Group ${params.chatId}`,
+    messageCount: (existing?.messageCount ?? 0) + (params.incrementMessage ? 1 : 0),
+    addedCount: existing?.addedCount ?? 0,
+    addedMembers: existing?.addedMembers ?? [],
+    addedByUserId: existing?.addedByUserId,
+    addedByName: existing?.addedByName,
+    addedByUsername: existing?.addedByUsername,
+    joinedAt: existing?.joinedAt ?? ts,
+    lastActiveAt: ts,
+  };
+  memberStats.set(key, updated);
+  return updated;
+}
+
+function recordMemberJoin(params: {
+  chatId: number;
+  chatTitle: string;
+  inviter?: { id: number; is_bot?: boolean; first_name?: string; username?: string };
+  member: { id: number; is_bot?: boolean; first_name?: string; username?: string };
+  isBotSelf?: boolean;
+}) {
+  const { chatId, chatTitle, inviter, member, isBotSelf } = params;
+  const ts = nowIso();
+  const memberName = member.first_name?.trim() || `User ${member.id}`;
+  const isAddedBySomeoneElse = Boolean(inviter && !inviter.is_bot && inviter.id !== member.id);
+
+  if (isAddedBySomeoneElse && inviter) {
+    const inviterName = inviter.first_name?.trim() || `User ${inviter.id}`;
+    const inviterStat = upsertMemberActivity({
+      chatId,
+      chatTitle,
+      userId: inviter.id,
+      name: inviterName,
+      username: inviter.username,
+      incrementMessage: false,
+    });
+
+    if (!isBotSelf) {
+      const alreadyRecorded = inviterStat.addedMembers.some((m) => m.id === member.id);
+      if (!alreadyRecorded) {
+        inviterStat.addedCount += 1;
+        inviterStat.addedMembers.unshift({
+          id: member.id,
+          name: memberName,
+          username: member.username,
+          addedAt: ts,
+        });
+        if (inviterStat.addedMembers.length > 50) {
+          inviterStat.addedMembers.length = 50;
+        }
+      }
+      memberStats.set(memberKey(chatId, inviter.id), inviterStat);
+    }
+
+    if (!isBotSelf && !member.is_bot) {
+      const existingMember = memberStats.get(memberKey(chatId, member.id));
+      memberStats.set(memberKey(chatId, member.id), {
+        userId: member.id,
+        name: memberName,
+        username: member.username ?? existingMember?.username,
+        chatId,
+        chatTitle,
+        messageCount: existingMember?.messageCount ?? 0,
+        addedCount: existingMember?.addedCount ?? 0,
+        addedMembers: existingMember?.addedMembers ?? [],
+        addedByUserId: inviter.id,
+        addedByName: inviterName,
+        addedByUsername: inviter.username,
+        joinedAt: existingMember?.joinedAt ?? ts,
+        lastActiveAt: ts,
+      });
+    }
+
+    memberAdditions.unshift({
+      id: `add-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      chatId,
+      chatTitle,
+      addedByUserId: inviter.id,
+      addedByName: inviterName,
+      addedByUsername: inviter.username,
+      memberUserId: member.id,
+      memberName: isBotSelf ? `${memberName} (Bot)` : memberName,
+      memberUsername: member.username,
+      isBotSelf,
+      addedAt: ts,
+    });
+    if (memberAdditions.length > 200) {
+      memberAdditions.length = 200;
+    }
+  } else if (!isBotSelf && !member.is_bot) {
+    const existingMember = memberStats.get(memberKey(chatId, member.id));
+    memberStats.set(memberKey(chatId, member.id), {
+      userId: member.id,
+      name: memberName,
+      username: member.username ?? existingMember?.username,
+      chatId,
+      chatTitle,
+      messageCount: existingMember?.messageCount ?? 0,
+      addedCount: existingMember?.addedCount ?? 0,
+      addedMembers: existingMember?.addedMembers ?? [],
+      addedByUserId: existingMember?.addedByUserId,
+      addedByName: existingMember?.addedByName ?? "Invite Link / Self Join",
+      addedByUsername: existingMember?.addedByUsername,
+      joinedAt: existingMember?.joinedAt ?? ts,
+      lastActiveAt: ts,
+    });
+  }
+}
+
+function formatSingleMemberStatsText(stat: MemberStat): string {
+  const lines = [
+    `📊 Member Stats — ${formatUserLabel(stat.name, stat.username)}`,
+    `🏷️ Group: ${stat.chatTitle}`,
+    `💬 Messages: ${stat.messageCount}`,
+    `👥 Members Added: ${stat.addedCount}`,
+    `🙋 Kisne Add Kiya: ${
+      stat.addedByName
+        ? formatUserLabel(stat.addedByName, stat.addedByUsername)
+        : "Record not available yet"
+    }`,
+  ];
+  if (stat.addedMembers.length > 0) {
+    const names = stat.addedMembers
+      .slice(0, 10)
+      .map((m) => formatUserLabel(m.name, m.username))
+      .join(", ");
+    lines.push(`✨ Kisko Add Kiya: ${names}${stat.addedMembers.length > 10 ? " ..." : ""}`);
+  } else {
+    lines.push("✨ Kisko Add Kiya: Abhi kisi ko add nahi kiya");
+  }
+  return lines.join("\n");
+}
+
+function formatGroupStatsText(
+  chatId: number,
+  chatTitle: string,
+  lookupQuery?: string,
+  repliedUser?: { id: number; first_name?: string; username?: string }
+): string {
+  const groupMembers = Array.from(memberStats.values()).filter((m) => m.chatId === chatId);
+
+  if (repliedUser) {
+    const existing = memberStats.get(memberKey(chatId, repliedUser.id));
+    if (existing) return formatSingleMemberStatsText(existing);
+    return `📊 ${formatUserLabel(repliedUser.first_name || "Member", repliedUser.username)} ka abhi koi activity ya member-add record nahi hai.`;
+  }
+
+  if (lookupQuery) {
+    const clean = lookupQuery.trim().replace(/^@/, "").toLowerCase();
+    const matched = groupMembers.find(
+      (m) =>
+        (m.username && m.username.toLowerCase() === clean) ||
+        String(m.userId) === clean ||
+        m.name.toLowerCase().includes(clean)
+    );
+    if (matched) return formatSingleMemberStatsText(matched);
+    return `🔍 "${lookupQuery}" ka koi stats is group mein nahi mila.`;
+  }
+
+  const totalMsgs = groupMembers.reduce((sum, m) => sum + m.messageCount, 0);
+  const totalAdds = groupMembers.reduce((sum, m) => sum + m.addedCount, 0);
+
+  const topChatters = [...groupMembers]
+    .sort((a, b) => b.messageCount - a.messageCount)
+    .slice(0, 5);
+  const topAdders = [...groupMembers]
+    .filter((m) => m.addedCount > 0)
+    .sort((a, b) => b.addedCount - a.addedCount)
+    .slice(0, 5);
+  const recentGroupAdds = memberAdditions.filter((a) => a.chatId === chatId).slice(0, 5);
+
+  const lines = [
+    `📊 Group Member Stats — ${chatTitle}`,
+    `👥 Tracked Members: ${groupMembers.length} | 💬 Messages: ${totalMsgs} | ➕ Added: ${totalAdds}`,
+  ];
+
+  if (topAdders.length > 0) {
+    lines.push("", "🏆 Top Member Adders (Kisne Kitne Add Kiye):");
+    topAdders.forEach((m, idx) => {
+      const addedList = m.addedMembers
+        .slice(0, 3)
+        .map((x) => x.name)
+        .join(", ");
+      lines.push(
+        `${idx + 1}. ${formatUserLabel(m.name, m.username)} — ${m.addedCount} added${
+          addedList ? ` (${addedList}${m.addedCount > 3 ? ", ..." : ""})` : ""
+        }`
+      );
+    });
+  } else {
+    lines.push("", "🏆 Top Member Adders: Abhi koi naya member add nahi hua hai.");
+  }
+
+  if (topChatters.length > 0) {
+    lines.push("", "💬 Top Active Members:");
+    topChatters.forEach((m, idx) => {
+      lines.push(`${idx + 1}. ${formatUserLabel(m.name, m.username)} — ${m.messageCount} msgs`);
+    });
+  }
+
+  if (recentGroupAdds.length > 0) {
+    lines.push("", "🔗 Recent Additions (Kaun Kisko Add Kiya):");
+    recentGroupAdds.forEach((a) => {
+      lines.push(
+        `• ${formatUserLabel(a.addedByName, a.addedByUsername)} ➡️ ${formatUserLabel(
+          a.memberName,
+          a.memberUsername
+        )}`
+      );
+    });
+  }
+
+  lines.push("", "💡 Tip: Kisi ke message par reply karke /stats likho ya /adds aur /mystats check karo.");
+  return lines.join("\n");
+}
+
+function formatMyStatsText(userId: number, fallbackName: string, currentChatId?: number): string {
+  const userRecords = Array.from(memberStats.values()).filter((m) => m.userId === userId);
+  if (userRecords.length === 0) {
+    return `📊 ${fallbackName}, abhi aapka kisi group mein stats record nahi hua hai. Group mein message karo ya members add karo! 💕`;
+  }
+
+  if (currentChatId !== undefined) {
+    const current = userRecords.find((r) => r.chatId === currentChatId);
+    if (current) {
+      return formatSingleMemberStatsText(current);
+    }
+  }
+
+  const totalMsgs = userRecords.reduce((s, r) => s + r.messageCount, 0);
+  const totalAdds = userRecords.reduce((s, r) => s + r.addedCount, 0);
+  const lines = [
+    `📊 Aapke Stats — ${userRecords[0].name}`,
+    `🏷️ Active Groups: ${userRecords.length} | 💬 Total Messages: ${totalMsgs} | 👥 Total Added: ${totalAdds}`,
+  ];
+  userRecords.slice(0, 6).forEach((r) => {
+    const addedBy = r.addedByName ? ` | Added by: ${r.addedByName}` : "";
+    const addedWho =
+      r.addedMembers.length > 0
+        ? ` | Added: ${r.addedMembers
+            .slice(0, 3)
+            .map((m) => m.name)
+            .join(", ")}`
+        : "";
+    lines.push(`• ${r.chatTitle}: ${r.messageCount} msgs, ${r.addedCount} added${addedBy}${addedWho}`);
+  });
+  return lines.join("\n");
+}
+
+function formatAddsHistoryText(chatId?: number, chatTitle?: string, filterUserId?: number): string {
+  let list = memberAdditions;
+  if (chatId !== undefined) {
+    list = list.filter((a) => a.chatId === chatId);
+  }
+  if (filterUserId !== undefined) {
+    list = list.filter(
+      (a) => a.addedByUserId === filterUserId || a.memberUserId === filterUserId
+    );
+  }
+  const heading = chatTitle
+    ? `🔗 Group Additions — ${chatTitle}`
+    : "🔗 Group Additions (Kaun Kisko Kis Group Pe Add Kiya)";
+  if (list.length === 0) {
+    return `${heading}\nAbhi tak koi member addition record nahi hua hai.`;
+  }
+  const lines = [heading];
+  list.slice(0, 15).forEach((a, idx) => {
+    const groupPart = chatId !== undefined ? "" : ` [${a.chatTitle}]`;
+    lines.push(
+      `${idx + 1}. ${formatUserLabel(a.addedByName, a.addedByUsername)} ➡️ ${formatUserLabel(
+        a.memberName,
+        a.memberUsername
+      )}${groupPart}`
+    );
+  });
+  return lines.join("\n");
+}
+
+function formatAdminAllStatsText(): string {
+  const chats = Array.from(trackedChats.values());
+  const groups = chats.filter((c) => c.type !== "private");
+  const privates = chats.filter((c) => c.type === "private");
+  const allMembers = Array.from(memberStats.values());
+  const topAdders = [...allMembers]
+    .filter((m) => m.addedCount > 0)
+    .sort((a, b) => b.addedCount - a.addedCount)
+    .slice(0, 8);
+
+  const lines = [
+    "📊 Overall Bot & Member Stats (Admin)",
+    `👥 Tracked Groups: ${groups.length} | 👤 Private Users: ${privates.length}`,
+    `🧑‍🤝‍🧑 Tracked Group Members: ${allMembers.length} | 🔗 Recorded Additions: ${memberAdditions.length}`,
+  ];
+
+  if (topAdders.length > 0) {
+    lines.push("", "🏆 Top Member Adders Across Groups:");
+    topAdders.forEach((m, idx) => {
+      lines.push(
+        `${idx + 1}. ${formatUserLabel(m.name, m.username)} — ${m.addedCount} added in "${m.chatTitle}"`
+      );
+    });
+  }
+
+  if (memberAdditions.length > 0) {
+    lines.push("", "🔗 Latest Additions (Kaun Kisko Kis Group Pe Add Kiya):");
+    memberAdditions.slice(0, 8).forEach((a) => {
+      lines.push(
+        `• ${formatUserLabel(a.addedByName, a.addedByUsername)} ➡️ ${formatUserLabel(
+          a.memberName,
+          a.memberUsername
+        )} (${a.chatTitle})`
+      );
+    });
+  }
+
+  lines.push("", "💡 /adds likh kar poori list dekh sakte ho.");
+  return lines.join("\n");
+}
 
 let cachedAiClient: GoogleGenAI | null = null;
 let cachedAiKey = "";
@@ -449,7 +873,15 @@ interface TelegramUpdate {
       first_name?: string;
       username?: string;
     };
-    new_chat_members?: Array<{ id: number; is_bot?: boolean; first_name?: string }>;
+    reply_to_message?: {
+      from?: { id: number; is_bot?: boolean; first_name?: string; username?: string };
+    };
+    new_chat_members?: Array<{
+      id: number;
+      is_bot?: boolean;
+      first_name?: string;
+      username?: string;
+    }>;
   };
 }
 
@@ -470,6 +902,18 @@ function markMessageProcessed(chatId: number, messageId: number): boolean {
   return true;
 }
 
+function getPrivateAddToGroupPayload(botUsername: string) {
+  return {
+    text:
+      "Namaste jaan! Main Simran hoon, ek All-Language Romantic Group Bot 💕\n" +
+      "Main sirf groups mein baat karti hoon — neeche button se mujhe apne group mein add karo, phir wahan baatein karte hain! ✨",
+    inlineButton: {
+      label: "➕ Add to Your Group",
+      url: `https://t.me/${botUsername}?startgroup=true`,
+    },
+  };
+}
+
 async function handleTelegramUpdate(update: TelegramUpdate) {
   const msg = update.message;
   if (!msg) return;
@@ -482,15 +926,25 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
   }
 
   if (msg.new_chat_members && (chat.type === "group" || chat.type === "supergroup")) {
+    const groupTitle = chat.title || `Group ${chat.id}`;
     upsertTrackedChat({
       id: chat.id,
       type: chat.type,
-      title: chat.title || `Group ${chat.id}`,
+      title: groupTitle,
       source: "telegram",
     });
 
     for (const member of msg.new_chat_members) {
-      if (telegramBotId && member.id === telegramBotId) {
+      const isBotSelf = Boolean(telegramBotId && member.id === telegramBotId);
+      recordMemberJoin({
+        chatId: chat.id,
+        chatTitle: groupTitle,
+        inviter: from,
+        member,
+        isBotSelf,
+      });
+
+      if (isBotSelf) {
         await telegramApi("sendMessage", {
           chat_id: chat.id,
           text:
@@ -522,18 +976,16 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
       });
     }
     const uname = telegramBotUsername || simulatorBotUsername;
+    const promptPayload = getPrivateAddToGroupPayload(uname);
     await telegramApi("sendMessage", {
       chat_id: chat.id,
-      text:
-        "Namaste jaan! Main Simran hoon, ek All-Language Romantic AI Group Bot 💕\n" +
-        "Aap jis bhi language mein likhoge, main usi mein pyar se reply karungi.\n" +
-        "Neeche button se mujhe apne group mein add karo:",
+      text: promptPayload.text,
       reply_markup: {
         inline_keyboard: [
           [
             {
-              text: "➕ Add to Your Group",
-              url: `https://t.me/${uname}?startgroup=true`,
+              text: promptPayload.inlineButton.label,
+              url: promptPayload.inlineButton.url,
             },
           ],
         ],
@@ -562,29 +1014,156 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
     return;
   }
 
+  if (/^\/stats(@\w+)?(\s|$)/i.test(text)) {
+    const queryArg = text.replace(/^\/stats(@\w+)?\s*/i, "").trim();
+    if (chat.type === "group" || chat.type === "supergroup") {
+      const groupTitle = chat.title || `Group ${chat.id}`;
+      upsertTrackedChat({
+        id: chat.id,
+        type: chat.type,
+        title: groupTitle,
+        source: "telegram",
+      });
+      const statsText = formatGroupStatsText(
+        chat.id,
+        groupTitle,
+        queryArg || undefined,
+        msg.reply_to_message?.from
+      );
+      await telegramApi("sendMessage", {
+        chat_id: chat.id,
+        text: statsText,
+        reply_to_message_id: msg.message_id,
+      });
+      return;
+    }
+
+    if (chat.type === "private") {
+      if (from && ADMIN_ID && from.id === ADMIN_ID) {
+        await telegramApi("sendMessage", {
+          chat_id: chat.id,
+          text: formatAdminAllStatsText(),
+        });
+      } else {
+        const myText = formatMyStatsText(from?.id ?? chat.id, from?.first_name || "Dost");
+        const uname = telegramBotUsername || simulatorBotUsername;
+        const promptPayload = getPrivateAddToGroupPayload(uname);
+        await telegramApi("sendMessage", {
+          chat_id: chat.id,
+          text: myText,
+          reply_markup: {
+            inline_keyboard: [
+              [
+                {
+                  text: promptPayload.inlineButton.label,
+                  url: promptPayload.inlineButton.url,
+                },
+              ],
+            ],
+          },
+        });
+      }
+      return;
+    }
+  }
+
+  if (/^\/mystats(@\w+)?(\s|$)/i.test(text)) {
+    if (from) {
+      const myText = formatMyStatsText(
+        from.id,
+        from.first_name || "Dost",
+        chat.type === "group" || chat.type === "supergroup" ? chat.id : undefined
+      );
+      await telegramApi("sendMessage", {
+        chat_id: chat.id,
+        text: myText,
+        reply_to_message_id: msg.message_id,
+      });
+    }
+    return;
+  }
+
+  if (/^\/(adds|invites)(@\w+)?(\s|$)/i.test(text)) {
+    if (chat.type === "group" || chat.type === "supergroup") {
+      const addsText = formatAddsHistoryText(chat.id, chat.title || `Group ${chat.id}`);
+      await telegramApi("sendMessage", {
+        chat_id: chat.id,
+        text: addsText,
+        reply_to_message_id: msg.message_id,
+      });
+    } else if (chat.type === "private") {
+      const isAdminUser = Boolean(from && ADMIN_ID && from.id === ADMIN_ID);
+      const addsText = formatAddsHistoryText(
+        undefined,
+        undefined,
+        isAdminUser ? undefined : from?.id
+      );
+      await telegramApi("sendMessage", {
+        chat_id: chat.id,
+        text: addsText,
+      });
+    }
+    return;
+  }
+
   if (text.startsWith("/") || from?.is_bot) {
     return;
   }
 
+  if (chat.type === "private") {
+    if (from) {
+      upsertTrackedChat({
+        id: from.id,
+        type: "private",
+        title: from.first_name || `User ${from.id}`,
+        username: from.username,
+        source: "telegram",
+        incrementMessage: true,
+        lastLanguage: inferDisplayLanguage(text),
+      });
+    }
+    const uname = telegramBotUsername || simulatorBotUsername;
+    const promptPayload = getPrivateAddToGroupPayload(uname);
+    await telegramApi("sendMessage", {
+      chat_id: chat.id,
+      text: promptPayload.text,
+      reply_to_message_id: msg.message_id,
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: promptPayload.inlineButton.label,
+              url: promptPayload.inlineButton.url,
+            },
+          ],
+        ],
+      },
+    });
+    return;
+  }
+
   if (chat.type === "group" || chat.type === "supergroup") {
+    const groupTitle = chat.title || `Group ${chat.id}`;
     upsertTrackedChat({
       id: chat.id,
       type: chat.type,
-      title: chat.title || `Group ${chat.id}`,
+      title: groupTitle,
       source: "telegram",
       incrementMessage: true,
       lastLanguage: inferDisplayLanguage(text),
     });
-  } else if (chat.type === "private" && from) {
-    upsertTrackedChat({
-      id: from.id,
-      type: "private",
-      title: from.first_name || `User ${from.id}`,
-      username: from.username,
-      source: "telegram",
-      incrementMessage: true,
-      lastLanguage: inferDisplayLanguage(text),
-    });
+    if (from) {
+      upsertMemberActivity({
+        chatId: chat.id,
+        chatTitle: groupTitle,
+        userId: from.id,
+        name: from.first_name || `User ${from.id}`,
+        username: from.username,
+        incrementMessage: true,
+      });
+    }
+  } else {
+    return;
   }
 
   void telegramApi("sendChatAction", {
@@ -900,12 +1479,34 @@ async function createApp() {
     res.json({ ok: true });
   });
 
+  app.get("/api/stats/members", (req: Request, res: Response) => {
+    const rawChatId = req.query.chatId;
+    const filterChatId =
+      typeof rawChatId === "string" && rawChatId.trim() !== "" ? Number(rawChatId) : undefined;
+
+    let members = Array.from(memberStats.values());
+    let additions = memberAdditions;
+
+    if (filterChatId !== undefined && Number.isFinite(filterChatId)) {
+      members = members.filter((m) => m.chatId === filterChatId);
+      additions = additions.filter((a) => a.chatId === filterChatId);
+    }
+
+    members.sort((a, b) => {
+      if (b.addedCount !== a.addedCount) return b.addedCount - a.addedCount;
+      return b.messageCount - a.messageCount;
+    });
+
+    res.json({ members, additions });
+  });
+
   app.post("/api/bot/welcome", (req: Request, res: Response) => {
     const body = req.body as {
       chatId?: unknown;
       chatType?: unknown;
       chatTitle?: unknown;
       memberName?: unknown;
+      addedByName?: unknown;
     };
 
     const chatId =
@@ -924,6 +1525,10 @@ async function createApp() {
       typeof body.memberName === "string" && body.memberName.trim()
         ? body.memberName.trim().slice(0, 60)
         : "New Member";
+    const addedByName =
+      typeof body.addedByName === "string" && body.addedByName.trim()
+        ? body.addedByName.trim().slice(0, 60)
+        : "Rohan Verma";
 
     const chat = upsertTrackedChat({
       id: chatId,
@@ -934,10 +1539,22 @@ async function createApp() {
       lastLanguage: "Hinglish",
     });
 
+    if (chatType !== "private") {
+      const inviterId = addedByName === "Rohan Verma" ? 51234901 : 999001;
+      const memberId = Math.floor(80000000 + Math.random() * 19000000);
+      recordMemberJoin({
+        chatId,
+        chatTitle,
+        inviter: { id: inviterId, first_name: addedByName },
+        member: { id: memberId, first_name: memberName },
+      });
+    }
+
     res.json({
       ok: true,
       chat,
       memberName,
+      addedByName,
       replyText: formatWelcomeText(memberName),
       detectedLanguage: "Hinglish",
     });
@@ -1003,19 +1620,14 @@ async function createApp() {
         incrementMessage: true,
         lastLanguage: "Hinglish",
       });
+      const promptPayload = getPrivateAddToGroupPayload(activeBotUsername);
       res.json({
         ok: true,
         action: "start",
         chat,
         detectedLanguage: "Hinglish",
-        replyText:
-          "Namaste jaan! Main Simran hoon, ek All-Language Romantic AI Group Bot 💕\n" +
-          "Aap jis bhi language mein likhoge, main usi mein pyar se reply karungi.\n" +
-          "Neeche button se mujhe apne group mein add karo:",
-        inlineButton: {
-          label: "➕ Add to Your Group",
-          url: `https://t.me/${activeBotUsername}?startgroup=true`,
-        },
+        replyText: promptPayload.text,
+        inlineButton: promptPayload.inlineButton,
       });
       return;
     }
@@ -1052,6 +1664,58 @@ async function createApp() {
       return;
     }
 
+    if (/^\/stats(@\w+)?(\s|$)/i.test(text)) {
+      const queryArg = text.replace(/^\/stats(@\w+)?\s*/i, "").trim();
+      const replyText =
+        chatType === "private"
+          ? Boolean(body.isAdmin)
+            ? formatAdminAllStatsText()
+            : formatMyStatsText(chatId, chatTitle)
+          : formatGroupStatsText(chatId, chatTitle, queryArg || undefined);
+      res.json({
+        ok: true,
+        action: "stats",
+        detectedLanguage: "Member Stats",
+        replyText,
+      });
+      return;
+    }
+
+    if (/^\/mystats(@\w+)?(\s|$)/i.test(text)) {
+      const senderId = chatType === "private" ? chatId : Boolean(body.isAdmin) ? 999001 : 51234901;
+      const senderLabel =
+        typeof body.senderName === "string" && body.senderName.trim()
+          ? body.senderName.trim()
+          : Boolean(body.isAdmin)
+            ? "Admin User"
+            : "Rohan Verma";
+      res.json({
+        ok: true,
+        action: "mystats",
+        detectedLanguage: "Member Stats",
+        replyText: formatMyStatsText(
+          senderId,
+          senderLabel,
+          chatType === "private" ? undefined : chatId
+        ),
+      });
+      return;
+    }
+
+    if (/^\/(adds|invites)(@\w+)?(\s|$)/i.test(text)) {
+      const replyText =
+        chatType === "private"
+          ? formatAddsHistoryText(undefined, undefined, Boolean(body.isAdmin) ? undefined : chatId)
+          : formatAddsHistoryText(chatId, chatTitle);
+      res.json({
+        ok: true,
+        action: "adds",
+        detectedLanguage: "Group Additions",
+        replyText,
+      });
+      return;
+    }
+
     const detectedLanguage = inferDisplayLanguage(text);
     const chat = upsertTrackedChat({
       id: chatId,
@@ -1060,6 +1724,34 @@ async function createApp() {
       source: "simulator",
       incrementMessage: true,
       lastLanguage: detectedLanguage,
+    });
+
+    if (chatType === "private") {
+      const promptPayload = getPrivateAddToGroupPayload(activeBotUsername);
+      res.json({
+        ok: true,
+        action: "private_add_group",
+        chat,
+        detectedLanguage: "Hinglish · Add to Group Prompt",
+        replyText: promptPayload.text,
+        inlineButton: promptPayload.inlineButton,
+      });
+      return;
+    }
+
+    const simSenderId = Boolean(body.isAdmin) ? 999001 : 51234901;
+    const simSenderName =
+      typeof body.senderName === "string" && body.senderName.trim()
+        ? body.senderName.trim()
+        : Boolean(body.isAdmin)
+          ? "Admin User"
+          : "Group Member";
+    upsertMemberActivity({
+      chatId,
+      chatTitle,
+      userId: simSenderId,
+      name: simSenderName,
+      incrementMessage: true,
     });
 
     try {

@@ -28,6 +28,8 @@ const SAMPLE_PROMPTS: Array<{ label: string; text: string }> = [
   { label: "Bengali", text: "হ্যালো! আজকের আবহাওয়া কেমন থাকলে বাইরে ঘুরতে যাওয়া ভালো?" },
   { label: "Tamil", text: "வணக்கம்! நேரத்தை சரியாக நிர்வகிக்க 3 எளிய வழிகள் சொல்லுங்கள்." },
   { label: "English", text: "Summarize why multilingual group moderation helps Indian tech communities." },
+  { label: "/stats", text: "/stats" },
+  { label: "/adds", text: "/adds" },
   { label: "/start", text: "/start" },
 ];
 

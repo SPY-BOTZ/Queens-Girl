@@ -12,6 +12,43 @@ export interface TrackedChat {
   lastActiveAt: string;
 }
 
+export interface AddedMemberRef {
+  id: number;
+  name: string;
+  username?: string;
+  addedAt: string;
+}
+
+export interface MemberStat {
+  userId: number;
+  name: string;
+  username?: string;
+  chatId: number;
+  chatTitle: string;
+  messageCount: number;
+  addedCount: number;
+  addedMembers: AddedMemberRef[];
+  addedByUserId?: number;
+  addedByName?: string;
+  addedByUsername?: string;
+  joinedAt?: string;
+  lastActiveAt: string;
+}
+
+export interface MemberAdditionLog {
+  id: string;
+  chatId: number;
+  chatTitle: string;
+  addedByUserId: number;
+  addedByName: string;
+  addedByUsername?: string;
+  memberUserId: number;
+  memberName: string;
+  memberUsername?: string;
+  isBotSelf?: boolean;
+  addedAt: string;
+}
+
 export interface ChatMessage {
   id: string;
   chatId: number;

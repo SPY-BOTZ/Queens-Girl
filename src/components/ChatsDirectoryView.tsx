@@ -1,6 +1,12 @@
-import { useState, useMemo } from "react";
-import { Search, Plus, Trash2, Users, User, Download } from "lucide-react";
-import type { BotStatus, ChatType, TrackedChat } from "../types/bot";
+import { useState, useMemo, useEffect } from "react";
+import { Search, Plus, Trash2, Users, User, Download, UserPlus, BarChart3 } from "lucide-react";
+import type {
+  BotStatus,
+  ChatType,
+  MemberAdditionLog,
+  MemberStat,
+  TrackedChat,
+} from "../types/bot";
 
 interface ChatsDirectoryViewProps {
   chats: TrackedChat[];
@@ -26,6 +32,60 @@ export function ChatsDirectoryView({
   const [customId, setCustomId] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [memberStats, setMemberStats] = useState<MemberStat[]>([]);
+  const [memberAdditions, setMemberAdditions] = useState<MemberAdditionLog[]>([]);
+  const [statsChatFilter, setStatsChatFilter] = useState<string>("all");
+  const [statsTab, setStatsTab] = useState<"members" | "additions">("members");
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/stats/members")
+      .then((res) => res.json())
+      .then((data: { members?: MemberStat[]; additions?: MemberAdditionLog[] }) => {
+        if (!active) return;
+        if (Array.isArray(data.members)) setMemberStats(data.members);
+        if (Array.isArray(data.additions)) setMemberAdditions(data.additions);
+      })
+      .catch(() => {
+        // Ignore transient fetch failure
+      });
+    return () => {
+      active = false;
+    };
+  }, [chats]);
+
+  const groupChats = useMemo(
+    () => chats.filter((c) => c.type !== "private"),
+    [chats]
+  );
+
+  const filteredMemberStats = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return memberStats.filter((m) => {
+      if (statsChatFilter !== "all" && String(m.chatId) !== statsChatFilter) return false;
+      if (!q) return true;
+      return (
+        m.name.toLowerCase().includes(q) ||
+        m.chatTitle.toLowerCase().includes(q) ||
+        (m.username && m.username.toLowerCase().includes(q)) ||
+        (m.addedByName && m.addedByName.toLowerCase().includes(q))
+      );
+    });
+  }, [memberStats, statsChatFilter, search]);
+
+  const filteredAdditions = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return memberAdditions.filter((a) => {
+      if (statsChatFilter !== "all" && String(a.chatId) !== statsChatFilter) return false;
+      if (!q) return true;
+      return (
+        a.addedByName.toLowerCase().includes(q) ||
+        a.memberName.toLowerCase().includes(q) ||
+        a.chatTitle.toLowerCase().includes(q)
+      );
+    });
+  }, [memberAdditions, statsChatFilter, search]);
 
   const filteredChats = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -387,6 +447,165 @@ export function ChatsDirectoryView({
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Member Stats & Group Additions Tracker */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Member Stats &amp; Group Additions
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Track group activity, added member counts, and who added whom (also via{" "}
+              <span className="font-mono">/stats</span>,{" "}
+              <span className="font-mono">/mystats</span>, and{" "}
+              <span className="font-mono">/adds</span> in Telegram)
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={statsChatFilter}
+              onChange={(e) => setStatsChatFilter(e.target.value)}
+              className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-sky-600"
+            >
+              <option value="all">All Groups</option>
+              {groupChats.map((g) => (
+                <option key={g.id} value={String(g.id)}>
+                  {g.title}
+                </option>
+              ))}
+            </select>
+
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setStatsTab("members")}
+                className={`px-3 py-1 text-xs font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  statsTab === "members"
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                Member Stats ({filteredMemberStats.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatsTab("additions")}
+                className={`px-3 py-1 text-xs font-medium rounded-md inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  statsTab === "additions"
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                Added Who ({filteredAdditions.length})
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {statsTab === "members" ? (
+          filteredMemberStats.length === 0 ? (
+            <div className="py-10 px-4 text-center text-xs text-slate-500">
+              No member stats recorded for this selection yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                    <th className="py-2.5 px-4">Member</th>
+                    <th className="py-2.5 px-4">Group</th>
+                    <th className="py-2.5 px-4">Added By</th>
+                    <th className="py-2.5 px-4">Added Members</th>
+                    <th className="py-2.5 px-4 text-right">Added Count</th>
+                    <th className="py-2.5 px-4 text-right">Messages</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {filteredMemberStats.map((m) => (
+                    <tr
+                      key={`${m.chatId}-${m.userId}`}
+                      className="hover:bg-slate-50/80 transition-colors"
+                    >
+                      <td className="py-2.5 px-4">
+                        <p className="font-medium text-slate-900">{m.name}</p>
+                        <p className="text-xs font-mono text-slate-500">
+                          {m.username ? `@${m.username}` : `ID: ${m.userId}`}
+                        </p>
+                      </td>
+                      <td className="py-2.5 px-4 text-xs text-slate-700">{m.chatTitle}</td>
+                      <td className="py-2.5 px-4 text-xs text-slate-600">
+                        {m.addedByName
+                          ? m.addedByUsername
+                            ? `${m.addedByName} (@${m.addedByUsername})`
+                            : m.addedByName
+                          : "—"}
+                      </td>
+                      <td className="py-2.5 px-4 text-xs text-slate-700 max-w-xs truncate">
+                        {m.addedMembers.length > 0
+                          ? m.addedMembers.map((x) => x.name).join(", ")
+                          : "—"}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-xs tabular-nums text-sky-700 font-semibold">
+                        {m.addedCount}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-xs tabular-nums text-slate-900">
+                        {m.messageCount}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : filteredAdditions.length === 0 ? (
+          <div className="py-10 px-4 text-center text-xs text-slate-500">
+            No member additions recorded yet. Use Telegram or &quot;Simulate Member Join&quot; to
+            track who added whom.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <th className="py-2.5 px-4">Added By (Inviter)</th>
+                  <th className="py-2.5 px-4">Member Added</th>
+                  <th className="py-2.5 px-4">Group</th>
+                  <th className="py-2.5 px-4 text-right">Time</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {filteredAdditions.map((a) => (
+                  <tr key={a.id} className="hover:bg-slate-50/80 transition-colors">
+                    <td className="py-2.5 px-4">
+                      <p className="font-medium text-slate-900">{a.addedByName}</p>
+                      {a.addedByUsername && (
+                        <p className="text-xs font-mono text-slate-500">@{a.addedByUsername}</p>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-4">
+                      <p className="font-medium text-sky-700">{a.memberName}</p>
+                      {a.memberUsername && (
+                        <p className="text-xs font-mono text-slate-500">@{a.memberUsername}</p>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-4 text-xs text-slate-700">{a.chatTitle}</td>
+                    <td className="py-2.5 px-4 text-right text-xs font-mono tabular-nums text-slate-500">
+                      {new Date(a.addedAt).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
                     </td>
                   </tr>
                 ))}

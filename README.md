@@ -9,9 +9,12 @@ A multilingual Telegram Group & Private AI Assistant powered by Google Gemini. I
 | Command / Event | Access | Description |
 | :--- | :--- | :--- |
 | `/start` | All users | Registers the user, sends the Hinglish welcome introduction, and displays an **Add to Your Group** inline button (`https://t.me/<bot_username>?startgroup=true`). |
+| `/stats` | All users / Admin | In groups: shows top member adders, active members, and recent additions (or reply to a member for their exact stats). In Admin DM: shows overall stats across all groups. |
+| `/mystats` | All users | Shows your personal message count, how many members you added, and who added you. |
+| `/adds` (or `/invites`) | All users / Admin | Lists **who added whom to which group** (`Inviter ➡️ Added Member [Group]`). |
 | `/broadcast <message>` | Admin only (`ADMIN_ID`) | Broadcasts `<message>` to all deduplicated tracked users (`users_col`) and groups (`groups_col`) with a `0.05s` rate-limit delay and returns `Sent` / `Failed` counts. |
-| `NEW_CHAT_MEMBERS` | Automatic (Groups) | Registers the group in `groups_col` and welcomes each new member with the complete Gate.io community rules followed by the admin's ex persona greeting. |
-| Any text message (non-command) | Automatic (Groups & DMs) | Tracks the user/group and replies in the exact same language and script as the user's message using Gemini. |
+| `NEW_CHAT_MEMBERS` | Automatic (Groups) | Registers the group in `groups_col`, records who added each new member, and welcomes them with Gate.io community rules followed by the admin's ex greeting. |
+| Any text message (non-command) | Automatic (Groups & DMs) | Replies with Gemini AI in the exact same language in groups; in Private DMs sends the **Add to Your Group** prompt and button (no direct AI chat). |
 | Scheduled Romantic SMS | Automatic (Every 20 min) | Sends a fresh Hinglish romantic SMS / shayari to all tracked groups every `ROMANTIC_INTERVAL_MINUTES` (default: `20` minutes). |
 
 ### BotFather Command List (Optional `/setcommands`)
@@ -20,6 +23,9 @@ Paste this into `@BotFather` under **Edit Bot -> Edit Commands**:
 
 ```text
 start - Start the bot and get the Add to Group link
+stats - View group member stats or reply to check a specific member
+mystats - View your own message count and added member stats
+adds - View who added which member to which group
 broadcast - Admin only: send an announcement to all tracked users and groups
 ```
 
