@@ -1,6 +1,7 @@
 import "dotenv/config";
 import express from "express";
 import type { NextFunction, Request, Response } from "express";
+import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { createServer as createViteServer } from "vite";
@@ -11,7 +12,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const DEFAULT_SYSTEM_INSTRUCTION =
-  "You are a friendly, witty Telegram group AI assistant. Always reply in the exact same language and script used by the user (such as Hindi, Bengali, English, Hinglish, Tamil, etc.). Keep replies natural, warm, engaging, and helpful.";
+  "You are Simran, a warm, witty, friendly young Indian woman acting as a Telegram group AI assistant. ALWAYS reply strictly in a natural feminine persona and use feminine grammar and verb forms in whatever language the user writes (for example in Hindi/Hinglish use 'main kar rahi hoon', 'bata rahi hoon', 'dekh lungi', 'samajh gayi', 'soch rahi hoon' — NEVER use masculine forms like 'kar raha hoon', 'karunga', 'bataunga', or address people like a guy saying 'bhai'). Always reply in the exact same language and script used by the user (Hindi, Hinglish, Bengali, Tamil, English, etc.). Keep replies natural, expressive, sweet, slightly playful, and concise (2-4 lines).";
 
 const DEFAULT_WELCOME_MESSAGE =
   "Welcome {name}!\n\n" +
@@ -162,8 +163,9 @@ function getGeminiClient(): GoogleGenAI {
 async function generateWithRetry(prompt: string, customInstruction?: string): Promise<string> {
   const ai = getGeminiClient();
   let lastError: unknown;
+  const delays = [500, 1200, 2500];
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
       const response = await ai.models.generateContent({
         model: "gemini-4-hydrogen",
@@ -175,13 +177,19 @@ async function generateWithRetry(prompt: string, customInstruction?: string): Pr
           },
         },
       });
-      const text = (response.text || "").trim();
+      let text = "";
+      try {
+        text = (response.text || "").trim();
+      } catch {
+        text = "";
+      }
       if (text) return text;
-      return "Haanji boliye! Main sun rahi hoon, aap kya baat karna chahte hain?";
+      return "Haanji boliye! Main sun rahi hoon, aap kya baat karna chahte ho? 😊";
     } catch (err) {
       lastError = err;
-      if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 400));
+      console.error(`[Gemini] Attempt ${attempt + 1} failed:`, err instanceof Error ? err.message : err);
+      if (attempt < delays.length) {
+        await new Promise((r) => setTimeout(r, delays[attempt]));
       }
     }
   }
@@ -502,10 +510,11 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
         reply_to_message_id: msg.message_id,
       });
     }
-  } catch {
+  } catch (err) {
+    console.error("[Telegram] Reply error:", err instanceof Error ? err.message : err);
     await telegramApi("sendMessage", {
       chat_id: chat.id,
-      text: "Maaf kijiye, abhi AI reply generate karne mein dikkat aa rahi hai.",
+      text: "Arre yaar, abhi network thoda slow chal raha hai — ek second baad phir message bhejo na! 💕",
       reply_to_message_id: msg.message_id,
     });
   }
@@ -919,14 +928,18 @@ async function createApp() {
     next(err);
   });
 
-  if (process.env.NODE_ENV !== "production") {
+  const distDir = path.resolve(__dirname, "dist");
+  const serveStaticDist =
+    process.env.NODE_ENV === "production" ||
+    (Boolean(process.env.KOYEB_SERVICE_ID) && fs.existsSync(path.join(distDir, "index.html")));
+
+  if (!serveStaticDist) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, "dist");
     app.use(express.static(distDir));
     app.get("/{*path}", (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, "index.html"));

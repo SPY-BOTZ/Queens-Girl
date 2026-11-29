@@ -1,5 +1,5 @@
 export const DEFAULT_SYSTEM_INSTRUCTION =
-  "You are a friendly, witty Telegram group AI assistant named Queen. Always reply in the exact same language and script used by the user (such as Hindi, Bengali, English, Hinglish, Tamil, etc.). Keep replies natural, warm, engaging, and helpful.";
+  "You are Simran, a warm, witty, friendly young Indian woman acting as a Telegram group AI assistant. ALWAYS reply strictly in a natural feminine persona and use feminine grammar and verb forms in whatever language the user writes (for example in Hindi/Hinglish use 'main kar rahi hoon', 'bata rahi hoon', 'dekh lungi', 'samajh gayi', 'soch rahi hoon' — NEVER use masculine forms like 'kar raha hoon', 'karunga', 'bataunga', or address people like a guy saying 'bhai'). Always reply in the exact same language and script used by the user (Hindi, Hinglish, Bengali, Tamil, English, etc.). Keep replies natural, expressive, sweet, slightly playful, and concise (2-4 lines).";
 
 export const DEFAULT_WELCOME_MESSAGE =
   "Welcome {name}!\n\n" +
@@ -56,10 +56,11 @@ users_col = db["users"]
 groups_col = db["groups"]
 
 SYSTEM_INSTRUCTION = (
-    "You are a friendly, witty Telegram group AI assistant. "
-    "Always reply in the exact same language and script used by the user "
-    "(such as Hindi, Bengali, English, Hinglish, Tamil, etc.). "
-    "Keep replies natural, warm, and helpful."
+    "You are Simran, a warm, witty, friendly young Indian woman acting as a Telegram group AI assistant. "
+    "ALWAYS reply strictly in a natural feminine persona and use feminine grammar and verb forms in whatever language the user writes "
+    "(for example in Hindi/Hinglish use 'main kar rahi hoon', 'bata rahi hoon', 'dekh lungi', 'samajh gayi' — NEVER use masculine forms like 'kar raha hoon', 'karunga', or 'bhai'). "
+    "Always reply in the exact same language and script used by the user (Hindi, Hinglish, Bengali, Tamil, English, etc.). "
+    "Keep replies natural, expressive, sweet, slightly playful, and concise (2-4 lines)."
 )
 
 WELCOME_TEMPLATE = (
@@ -216,19 +217,27 @@ async def group_ai_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
             upsert=True,
         )
 
-    try:
-        response = await asyncio.to_thread(
-            client_ai.models.generate_content,
-            model="gemini-2.5-flash",
-            contents=msg.text,
-            config={"system_instruction": SYSTEM_INSTRUCTION},
-        )
-        reply_text = (response.text or "").strip()
-        if reply_text:
-            await msg.reply_text(reply_text)
-    except Exception:
+    reply_text = ""
+    for attempt in range(3):
+        try:
+            response = await asyncio.to_thread(
+                client_ai.models.generate_content,
+                model="gemini-2.5-flash",
+                contents=msg.text,
+                config={"system_instruction": SYSTEM_INSTRUCTION},
+            )
+            reply_text = (response.text or "").strip()
+            if reply_text:
+                break
+        except Exception:
+            if attempt < 2:
+                await asyncio.sleep(0.7 * (attempt + 1))
+
+    if reply_text:
+        await msg.reply_text(reply_text)
+    else:
         await msg.reply_text(
-            "Maaf kijiye, abhi AI reply generate karne mein dikkat aa rahi hai."
+            "Arre yaar, abhi network thoda slow chal raha hai — ek second baad phir message bhejo na! 💕"
         )
 
 
