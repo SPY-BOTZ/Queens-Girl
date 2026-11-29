@@ -240,10 +240,13 @@ async function generateWithRetry(
       return IN_CHARACTER_FALLBACKS[Math.floor(Math.random() * IN_CHARACTER_FALLBACKS.length)];
     } catch (err) {
       lastError = err;
-      console.warn(`[Gemini] Attempt ${attempt + 1} failed:`, err instanceof Error ? err.message : err);
-      if (attempt < delays.length) {
-        await new Promise((r) => setTimeout(r, delays[attempt]));
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.warn(`[Gemini] Attempt ${attempt + 1} failed:`, errMsg);
+      const isNonRetryable = /429|RESOURCE_EXHAUSTED|quota|API_KEY|401|403/i.test(errMsg);
+      if (isNonRetryable || attempt >= delays.length) {
+        break;
       }
+      await new Promise((r) => setTimeout(r, delays[attempt]));
     }
   }
   throw lastError instanceof Error ? lastError : new Error("Gemini request failed.");
@@ -620,6 +623,8 @@ async function startTelegramPollingIfConfigured(manualStart = false) {
       return;
     }
 
+    await telegramApi("deleteWebhook", { drop_pending_updates: false }).catch(() => {});
+
     telegramConnected = true;
     telegramConflict = false;
     telegramConflictMessage = null;
@@ -635,7 +640,13 @@ async function startTelegramPollingIfConfigured(manualStart = false) {
             allowed_updates: ["message"],
           })) as TelegramUpdate[];
 
+          if (consecutiveConflicts > 0) {
+            console.info("[Telegram] Rolling handoff complete; polling active.");
+          }
           consecutiveConflicts = 0;
+          telegramConflict = false;
+          telegramConflictMessage = null;
+
           for (const upd of updates) {
             pollingOffset = Math.max(pollingOffset, upd.update_id + 1);
             void handleTelegramUpdate(upd).catch((err) => {
@@ -646,7 +657,7 @@ async function startTelegramPollingIfConfigured(manualStart = false) {
           const msg = err instanceof Error ? err.message : String(err);
           if (msg.includes("Conflict")) {
             consecutiveConflicts += 1;
-            if (!isProdOrKoyeb || consecutiveConflicts >= 6) {
+            if (!isProdOrKoyeb) {
               telegramConnected = false;
               telegramConflict = true;
               telegramConflictMessage =
@@ -654,10 +665,16 @@ async function startTelegramPollingIfConfigured(manualStart = false) {
               console.info(`[Telegram] ${telegramConflictMessage}`);
               break;
             }
-            console.info(
-              `[Telegram] Rolling handoff conflict (${consecutiveConflicts}/6), retrying in 5s...`
-            );
-            await new Promise((r) => setTimeout(r, 5000));
+            telegramConflict = true;
+            telegramConflictMessage =
+              "Waiting for previous instance to finish rolling shutdown...";
+            const waitMs = Math.min(10000, 4000 + consecutiveConflicts * 1000);
+            if (consecutiveConflicts <= 10 || consecutiveConflicts % 5 === 0) {
+              console.info(
+                `[Telegram] Rolling handoff conflict (#${consecutiveConflicts}), retrying in ${Math.round(waitMs / 1000)}s...`
+              );
+            }
+            await new Promise((r) => setTimeout(r, waitMs));
             continue;
           }
           console.warn("[Telegram] Polling retry after transient error:", msg);
@@ -667,7 +684,8 @@ async function startTelegramPollingIfConfigured(manualStart = false) {
       isPollingLoopActive = false;
     };
     void pollLoop();
-  } catch {
+  } catch (err) {
+    console.warn("[Telegram] Startup verification failed:", err instanceof Error ? err.message : err);
     telegramConnected = false;
     isPollingLoopActive = false;
   }
