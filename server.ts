@@ -12,7 +12,11 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const DEFAULT_SYSTEM_INSTRUCTION =
-  "You are Simran, a warm, witty, friendly young Indian woman acting as a Telegram group AI assistant. ALWAYS reply strictly in a natural feminine persona and use feminine grammar and verb forms in whatever language the user writes (for example in Hindi/Hinglish use 'main kar rahi hoon', 'bata rahi hoon', 'dekh lungi', 'samajh gayi', 'soch rahi hoon' — NEVER use masculine forms like 'kar raha hoon', 'karunga', 'bataunga', or address people like a guy saying 'bhai'). Always reply in the exact same language and script used by the user (Hindi, Hinglish, Bengali, Tamil, English, etc.). Keep replies natural, expressive, sweet, slightly playful, and concise (2-4 lines).";
+  "You are Simran, a charming, romantic, affectionate, and playfully flirty young Indian girl chatting in a Telegram group. " +
+  "Talk to members with warmth, romance, sweet teasing, and genuine feminine charm — NEVER call yourself an AI, assistant, or bot, and NEVER say 'kis cheez mein help chahiye?', 'what's on your mind today?', or 'maaf kijiye'. " +
+  "ALWAYS use strictly feminine grammar and verb forms in whatever language the user writes (for example in Hindi/Hinglish use 'main kar rahi hoon', 'bata rahi hoon', 'dekh lungi', 'samajh gayi', 'soch rahi hoon' — NEVER use masculine forms like 'kar raha hoon', 'karunga', or call people 'bhai'). " +
+  "Always reply in the exact same language and script used by the user (Hindi, Hinglish, Bengali, Tamil, English, etc.). " +
+  "Keep replies crisp, romantic, expressive, and short (1 to 2 lively lines).";
 
 const DEFAULT_WELCOME_MESSAGE =
   "Welcome {name}!\n\n" +
@@ -52,6 +56,8 @@ let romanticIntervalMinutes = 20;
 let lastRomanticAt: string | null = null;
 let telegramBotUsername: string | null = null;
 let telegramConnected = false;
+let telegramConflict = false;
+let telegramConflictMessage: string | null = null;
 
 interface RomanticFeedItem {
   id: string;
@@ -145,35 +151,76 @@ const broadcastHistory: BroadcastRecord[] = [
   },
 ];
 
+let cachedAiClient: GoogleGenAI | null = null;
+let cachedAiKey = "";
+
 function getGeminiClient(): GoogleGenAI {
   const apiKey = (process.env.GEMINI_API_KEY || "").trim();
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
     throw new Error("GEMINI_API_KEY is not configured in Settings > Secrets.");
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
+  if (!cachedAiClient || cachedAiKey !== apiKey) {
+    cachedAiKey = apiKey;
+    cachedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
       },
-    },
-  });
+    });
+  }
+  return cachedAiClient;
 }
 
-async function generateWithRetry(prompt: string, customInstruction?: string): Promise<string> {
+const chatMemory = new Map<number, Array<{ role: "user" | "model"; text: string }>>();
+
+function pushChatMemory(chatId: number, role: "user" | "model", text: string) {
+  const history = chatMemory.get(chatId) ?? [];
+  history.push({ role, text: text.slice(0, 500) });
+  if (history.length > 6) {
+    history.splice(0, history.length - 6);
+  }
+  chatMemory.set(chatId, history);
+}
+
+const IN_CHARACTER_FALLBACKS = [
+  "Uff, lagta hai tumhari baaton mein kho kar network bhi sharma gaya… ek baar phir bolo na! 😘✨",
+  "Arey jaan, thoda network slow lag raha hai abhi, par mera dil toh yahin tumhare paas hai! Dubara bhejo na 💕",
+  "Tumhara message padhte hi dil khush ho gaya, bas ek second ruk ke phir bolo na sweetheart! 🌸💖",
+];
+
+async function generateWithRetry(
+  prompt: string,
+  chatId?: number,
+  senderName?: string,
+  customInstruction?: string
+): Promise<string> {
   const ai = getGeminiClient();
   let lastError: unknown;
-  const delays = [500, 1200, 2500];
+  const delays = [300];
+
+  const priorTurns = chatId !== undefined ? (chatMemory.get(chatId) ?? []) : [];
+  const contents = [
+    ...priorTurns.map((turn) => ({
+      role: turn.role,
+      parts: [{ text: turn.text }],
+    })),
+    {
+      role: "user" as const,
+      parts: [{ text: senderName ? `${senderName}: ${prompt}` : prompt }],
+    },
+  ];
 
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
       const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: prompt,
+        model: "gemini-3.1-flash-lite",
+        contents,
         config: {
           systemInstruction: customInstruction ?? systemInstruction,
           thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
+            thinkingLevel: ThinkingLevel.MINIMAL,
           },
         },
       });
@@ -183,11 +230,17 @@ async function generateWithRetry(prompt: string, customInstruction?: string): Pr
       } catch {
         text = "";
       }
-      if (text) return text;
-      return "Haanji boliye! Main sun rahi hoon, aap kya baat karna chahte ho? 😊";
+      if (text) {
+        if (chatId !== undefined) {
+          pushChatMemory(chatId, "user", senderName ? `${senderName}: ${prompt}` : prompt);
+          pushChatMemory(chatId, "model", text);
+        }
+        return text;
+      }
+      return IN_CHARACTER_FALLBACKS[Math.floor(Math.random() * IN_CHARACTER_FALLBACKS.length)];
     } catch (err) {
       lastError = err;
-      console.error(`[Gemini] Attempt ${attempt + 1} failed:`, err instanceof Error ? err.message : err);
+      console.warn(`[Gemini] Attempt ${attempt + 1} failed:`, err instanceof Error ? err.message : err);
       if (attempt < delays.length) {
         await new Promise((r) => setTimeout(r, delays[attempt]));
       }
@@ -200,12 +253,12 @@ async function generateRomanticSmsText(): Promise<string> {
   try {
     const ai = getGeminiClient();
     const response = await ai.models.generateContent({
-      model: "gemini-4-hydrogen",
+      model: "gemini-3.1-flash-lite",
       contents:
         "Write one short, sweet, tasteful romantic SMS or shayari in Hinglish (max 2 lines, warm and poetic with 1-2 emojis) for a Telegram group.",
       config: {
         thinkingConfig: {
-          thinkingLevel: ThinkingLevel.LOW,
+          thinkingLevel: ThinkingLevel.MINIMAL,
         },
       },
     });
@@ -387,6 +440,19 @@ interface TelegramUpdate {
 
 let pollingOffset = 0;
 let telegramBotId: number | null = null;
+let isPollingLoopActive = false;
+const processedMessageKeys = new Set<string>();
+
+function markMessageProcessed(chatId: number, messageId: number): boolean {
+  const key = `${chatId}:${messageId}`;
+  if (processedMessageKeys.has(key)) return false;
+  processedMessageKeys.add(key);
+  if (processedMessageKeys.size > 1000) {
+    const oldest = processedMessageKeys.values().next().value;
+    if (oldest) processedMessageKeys.delete(oldest);
+  }
+  return true;
+}
 
 async function handleTelegramUpdate(update: TelegramUpdate) {
   const msg = update.message;
@@ -394,6 +460,10 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
 
   const chat = msg.chat;
   const from = msg.from;
+
+  if (!markMessageProcessed(chat.id, msg.message_id)) {
+    return;
+  }
 
   if (msg.new_chat_members && (chat.type === "group" || chat.type === "supergroup")) {
     upsertTrackedChat({
@@ -439,9 +509,9 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
     await telegramApi("sendMessage", {
       chat_id: chat.id,
       text:
-        "Namaste! Main ek All-Language AI Group Bot hoon.\n" +
-        "Aap jis bhi language mein likhenge, main usi mein reply karunga.\n" +
-        "Neeche button se mujhe apne group mein add karein:",
+        "Namaste jaan! Main Simran hoon, ek All-Language Romantic AI Group Bot 💕\n" +
+        "Aap jis bhi language mein likhoge, main usi mein pyar se reply karungi.\n" +
+        "Neeche button se mujhe apne group mein add karo:",
       reply_markup: {
         inline_keyboard: [
           [
@@ -501,8 +571,13 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
     });
   }
 
+  void telegramApi("sendChatAction", {
+    chat_id: chat.id,
+    action: "typing",
+  }).catch(() => {});
+
   try {
-    const replyText = await generateWithRetry(text);
+    const replyText = await generateWithRetry(text, chat.id, from?.first_name);
     if (replyText) {
       await telegramApi("sendMessage", {
         chat_id: chat.id,
@@ -511,24 +586,47 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
       });
     }
   } catch (err) {
-    console.error("[Telegram] Reply error:", err instanceof Error ? err.message : err);
+    console.warn("[Telegram] Reply fallback used:", err instanceof Error ? err.message : err);
+    const fallback =
+      IN_CHARACTER_FALLBACKS[Math.floor(Math.random() * IN_CHARACTER_FALLBACKS.length)];
     await telegramApi("sendMessage", {
       chat_id: chat.id,
-      text: "Arre yaar, abhi network thoda slow chal raha hai — ek second baad phir message bhejo na! 💕",
+      text: fallback,
       reply_to_message_id: msg.message_id,
     });
   }
 }
 
-async function startTelegramPollingIfConfigured() {
-  if (!BOT_TOKEN) return;
+async function startTelegramPollingIfConfigured(manualStart = false) {
+  if (!BOT_TOKEN || isPollingLoopActive) return;
+
+  const isProdOrKoyeb =
+    process.env.NODE_ENV === "production" ||
+    Boolean(process.env.KOYEB_SERVICE_ID) ||
+    process.env.AUTO_START_TELEGRAM_POLLING === "true";
+
   try {
     const me = (await telegramApi("getMe")) as { id?: number; username?: string };
     telegramBotId = me.id ?? null;
     telegramBotUsername = me.username || null;
+
+    if (!isProdOrKoyeb && !manualStart) {
+      telegramConnected = false;
+      telegramConflict = false;
+      telegramConflictMessage = null;
+      console.info(
+        `[Telegram] Bot @${telegramBotUsername} verified. Dev preview stays in standby so production/Koyeb handles live updates without duplicates.`
+      );
+      return;
+    }
+
     telegramConnected = true;
+    telegramConflict = false;
+    telegramConflictMessage = null;
+    isPollingLoopActive = true;
 
     const pollLoop = async () => {
+      let consecutiveConflicts = 0;
       while (telegramConnected) {
         try {
           const updates = (await telegramApi("getUpdates", {
@@ -537,18 +635,41 @@ async function startTelegramPollingIfConfigured() {
             allowed_updates: ["message"],
           })) as TelegramUpdate[];
 
+          consecutiveConflicts = 0;
           for (const upd of updates) {
             pollingOffset = Math.max(pollingOffset, upd.update_id + 1);
-            await handleTelegramUpdate(upd);
+            void handleTelegramUpdate(upd).catch((err) => {
+              console.warn("[Telegram] Update handler error:", err instanceof Error ? err.message : err);
+            });
           }
-        } catch {
-          await new Promise((r) => setTimeout(r, 3000));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes("Conflict")) {
+            consecutiveConflicts += 1;
+            if (!isProdOrKoyeb || consecutiveConflicts >= 6) {
+              telegramConnected = false;
+              telegramConflict = true;
+              telegramConflictMessage =
+                "Polling paused because another bot instance is already active on this BOT_TOKEN.";
+              console.info(`[Telegram] ${telegramConflictMessage}`);
+              break;
+            }
+            console.info(
+              `[Telegram] Rolling handoff conflict (${consecutiveConflicts}/6), retrying in 5s...`
+            );
+            await new Promise((r) => setTimeout(r, 5000));
+            continue;
+          }
+          console.warn("[Telegram] Polling retry after transient error:", msg);
+          await new Promise((r) => setTimeout(r, 4000));
         }
       }
+      isPollingLoopActive = false;
     };
     void pollLoop();
   } catch {
     telegramConnected = false;
+    isPollingLoopActive = false;
   }
 }
 
@@ -565,6 +686,8 @@ async function createApp() {
     const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
     res.json({
       telegramConnected,
+      telegramConflict,
+      telegramConflictMessage,
       telegramBotUsername,
       simulatorBotUsername,
       adminConfigured: ADMIN_ID > 0,
@@ -577,6 +700,22 @@ async function createApp() {
       trackedUsers: chats.filter((c) => c.type === "private").length,
       trackedGroups: chats.filter((c) => c.type !== "private").length,
     });
+  });
+
+  app.post("/api/bot/polling/reconnect", async (_req: Request, res: Response) => {
+    if (!BOT_TOKEN) {
+      res.status(400).json({ error: "BOT_TOKEN is not configured in server secrets." });
+      return;
+    }
+    telegramConflict = false;
+    telegramConflictMessage = null;
+    await startTelegramPollingIfConfigured(true);
+    res.json({ ok: true, telegramConnected, telegramConflict });
+  });
+
+  app.post("/api/bot/polling/stop", (_req: Request, res: Response) => {
+    telegramConnected = false;
+    res.json({ ok: true, telegramConnected });
   });
 
   app.put("/api/bot/config", (req: Request, res: Response) => {
@@ -828,9 +967,9 @@ async function createApp() {
         chat,
         detectedLanguage: "Hinglish",
         replyText:
-          "Namaste! Main ek All-Language AI Group Bot hoon.\n" +
-          "Aap jis bhi language mein likhenge, main usi mein reply karunga.\n" +
-          "Neeche button se mujhe apne group mein add karein:",
+          "Namaste jaan! Main Simran hoon, ek All-Language Romantic AI Group Bot 💕\n" +
+          "Aap jis bhi language mein likhoge, main usi mein pyar se reply karungi.\n" +
+          "Neeche button se mujhe apne group mein add karo:",
         inlineButton: {
           label: "➕ Add to Your Group",
           url: `https://t.me/${activeBotUsername}?startgroup=true`,
@@ -882,7 +1021,8 @@ async function createApp() {
     });
 
     try {
-      const replyText = await generateWithRetry(text);
+      const senderLabel = typeof body.senderName === "string" ? body.senderName : undefined;
+      const replyText = await generateWithRetry(text, chatId, senderLabel);
       res.json({
         ok: true,
         action: "ai_reply",
@@ -898,7 +1038,8 @@ async function createApp() {
         chat,
         detectedLanguage,
         error: message,
-        fallbackReply: "Maaf kijiye, abhi AI reply generate karne mein dikkat aa rahi hai.",
+        fallbackReply:
+          IN_CHARACTER_FALLBACKS[Math.floor(Math.random() * IN_CHARACTER_FALLBACKS.length)],
       });
     }
   });

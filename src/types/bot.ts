@@ -41,6 +41,8 @@ export interface BroadcastRecord {
 
 export interface BotStatus {
   telegramConnected: boolean;
+  telegramConflict: boolean;
+  telegramConflictMessage: string | null;
   telegramBotUsername: string | null;
   simulatorBotUsername: string;
   adminConfigured: boolean;

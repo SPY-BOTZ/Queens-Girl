@@ -122,16 +122,47 @@ export function ChatsDirectoryView({
           <p className="mt-0.5 text-xs text-slate-500">Across all tracked chats</p>
         </div>
         <div className="p-4">
-          <p className="text-xs font-medium text-slate-500">Telegram Runner</p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-slate-500">Telegram Runner</p>
+            {(status?.telegramBotUsername || status?.telegramConflict || status?.telegramConnected) && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await fetch(
+                    status.telegramConnected
+                      ? "/api/bot/polling/stop"
+                      : "/api/bot/polling/reconnect",
+                    { method: "POST" }
+                  );
+                  await onRefreshData();
+                }}
+                className="text-[11px] font-medium text-sky-700 hover:text-sky-800 whitespace-nowrap cursor-pointer"
+              >
+                {status.telegramConnected
+                  ? "Pause"
+                  : status.telegramConflict
+                    ? "Reconnect"
+                    : "Start Polling"}
+              </button>
+            )}
+          </div>
           <p className="mt-1 text-base font-semibold text-slate-900">
             {status?.telegramConnected
               ? `Live (@${status.telegramBotUsername})`
-              : "Simulator Mode"}
+              : status?.telegramConflict
+                ? `External Active (@${status.telegramBotUsername})`
+                : status?.telegramBotUsername
+                  ? `Standby (@${status.telegramBotUsername})`
+                  : "Simulator Mode"}
           </p>
           <p className="mt-0.5 text-xs text-slate-500">
             {status?.telegramConnected
               ? "Long-polling active via BOT_TOKEN"
-              : "Set BOT_TOKEN in secrets for live polling"}
+              : status?.telegramConflict
+                ? "Another server (e.g. Koyeb) is polling this token"
+                : status?.telegramBotUsername
+                  ? "Standby in preview so Koyeb handles live messages"
+                  : "Set BOT_TOKEN in secrets for live polling"}
           </p>
         </div>
       </div>
