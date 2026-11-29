@@ -198,7 +198,11 @@ async function generateWithRetry(
 ): Promise<string> {
   const ai = getGeminiClient();
   let lastError: unknown;
-  const delays = [300];
+
+  const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel; delayBeforeMs: number }> = [
+    { model: "gemini-3.1-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL, delayBeforeMs: 0 },
+    { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW, delayBeforeMs: 350 },
+  ];
 
   const priorTurns = chatId !== undefined ? (chatMemory.get(chatId) ?? []) : [];
   const contents = [
@@ -212,15 +216,19 @@ async function generateWithRetry(
     },
   ];
 
-  for (let attempt = 0; attempt <= delays.length; attempt++) {
+  for (let i = 0; i < attempts.length; i++) {
+    const { model, thinkingLevel, delayBeforeMs } = attempts[i];
+    if (delayBeforeMs > 0) {
+      await new Promise((r) => setTimeout(r, delayBeforeMs));
+    }
     try {
       const response = await ai.models.generateContent({
-        model: "gemini-3.1-flash-lite",
+        model,
         contents,
         config: {
           systemInstruction: customInstruction ?? systemInstruction,
           thinkingConfig: {
-            thinkingLevel: ThinkingLevel.MINIMAL,
+            thinkingLevel,
           },
         },
       });
@@ -241,12 +249,11 @@ async function generateWithRetry(
     } catch (err) {
       lastError = err;
       const errMsg = err instanceof Error ? err.message : String(err);
-      console.warn(`[Gemini] Attempt ${attempt + 1} failed:`, errMsg);
-      const isNonRetryable = /429|RESOURCE_EXHAUSTED|quota|API_KEY|401|403/i.test(errMsg);
-      if (isNonRetryable || attempt >= delays.length) {
+      console.warn(`[Gemini] Attempt ${i + 1} (${model}) failed:`, errMsg);
+      const isAuthOrQuotaError = /API_KEY|401|403/i.test(errMsg);
+      if (isAuthOrQuotaError) {
         break;
       }
-      await new Promise((r) => setTimeout(r, delays[attempt]));
     }
   }
   throw lastError instanceof Error ? lastError : new Error("Gemini request failed.");
@@ -326,12 +333,17 @@ function inferDisplayLanguage(text: string): string {
   return "English / Latin";
 }
 
-async function telegramApi(method: string, payload?: Record<string, unknown>) {
+async function telegramApi(
+  method: string,
+  payload?: Record<string, unknown>,
+  signal?: AbortSignal
+) {
   if (!BOT_TOKEN) throw new Error("BOT_TOKEN not configured");
   const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload ?? {}),
+    signal,
   });
   const data = (await res.json()) as { ok: boolean; result?: unknown; description?: string };
   if (!data.ok) {
@@ -444,6 +456,7 @@ interface TelegramUpdate {
 let pollingOffset = 0;
 let telegramBotId: number | null = null;
 let isPollingLoopActive = false;
+let pollingAbortController: AbortController | null = null;
 const processedMessageKeys = new Set<string>();
 
 function markMessageProcessed(chatId: number, messageId: number): boolean {
@@ -633,12 +646,17 @@ async function startTelegramPollingIfConfigured(manualStart = false) {
     const pollLoop = async () => {
       let consecutiveConflicts = 0;
       while (telegramConnected) {
+        pollingAbortController = new AbortController();
         try {
-          const updates = (await telegramApi("getUpdates", {
-            offset: pollingOffset,
-            timeout: 20,
-            allowed_updates: ["message"],
-          })) as TelegramUpdate[];
+          const updates = (await telegramApi(
+            "getUpdates",
+            {
+              offset: pollingOffset,
+              timeout: 20,
+              allowed_updates: ["message"],
+            },
+            pollingAbortController.signal
+          )) as TelegramUpdate[];
 
           if (consecutiveConflicts > 0) {
             console.info("[Telegram] Rolling handoff complete; polling active.");
@@ -654,6 +672,9 @@ async function startTelegramPollingIfConfigured(manualStart = false) {
             });
           }
         } catch (err) {
+          if (err instanceof Error && err.name === "AbortError") {
+            break;
+          }
           const msg = err instanceof Error ? err.message : String(err);
           if (msg.includes("Conflict")) {
             consecutiveConflicts += 1;
@@ -679,6 +700,8 @@ async function startTelegramPollingIfConfigured(manualStart = false) {
           }
           console.warn("[Telegram] Polling retry after transient error:", msg);
           await new Promise((r) => setTimeout(r, 4000));
+        } finally {
+          pollingAbortController = null;
         }
       }
       isPollingLoopActive = false;
@@ -733,6 +756,7 @@ async function createApp() {
 
   app.post("/api/bot/polling/stop", (_req: Request, res: Response) => {
     telegramConnected = false;
+    pollingAbortController?.abort();
     res.json({ ok: true, telegramConnected });
   });
 
@@ -1105,11 +1129,28 @@ async function createApp() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`BhashaBot Studio server running on http://0.0.0.0:${PORT}`);
     resetRomanticScheduler();
     void startTelegramPollingIfConfigured();
   });
+
+  const gracefulShutdown = (signal: string) => {
+    console.info(`[Server] Received ${signal}, shutting down cleanly...`);
+    telegramConnected = false;
+    pollingAbortController?.abort();
+    if (romanticTimer) {
+      clearInterval(romanticTimer);
+      romanticTimer = null;
+    }
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 1500).unref();
+  };
+
+  process.once("SIGTERM", () => gracefulShutdown("SIGTERM"));
+  process.once("SIGINT", () => gracefulShutdown("SIGINT"));
 }
 
 void createApp();

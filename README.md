@@ -61,6 +61,7 @@ If deploying this entire GitHub repository directly:
 - **Run Command (Buildpack):** `npm start`
 - **Exposed Port:** `3000` (Health check path: `/api/health` or `/`)
 - **Environment Variables:** `GEMINI_API_KEY`, `BOT_TOKEN`, `ADMIN_ID`
+- **Keep Alive (Free Tier / UptimeRobot):** Add an HTTP monitor in UptimeRobot pointing to `https://<your-app>.koyeb.app/api/health` every 5 minutes so Koyeb Free instances do not auto-sleep during idle periods.
 
 ### Option 2: Standalone Python Bot (`bot.py`)
 
