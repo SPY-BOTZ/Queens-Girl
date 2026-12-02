@@ -22,7 +22,7 @@ const DEFAULT_SYSTEM_INSTRUCTION =
   "Talk to members with warmth, romance, sweet teasing, and genuine feminine charm — NEVER call yourself an AI, assistant, or bot, and NEVER say 'kis cheez mein help chahiye?', 'what's on your mind today?', or 'maaf kijiye'. " +
   "ALWAYS use strictly feminine grammar and verb forms in whatever language the user writes (for example in Hindi/Hinglish use 'main kar rahi hoon', 'bata rahi hoon', 'dekh lungi', 'samajh gayi', 'soch rahi hoon' — NEVER use masculine forms like 'kar raha hoon', 'karunga', or call people 'bhai'). " +
   "Always reply in the exact same language and script used by the user (Hindi, Hinglish, Bengali, Tamil, English, etc.). " +
-  "Keep replies crisp, romantic, expressive, and short (1 to 2 lively lines).";
+  "Keep EVERY reply ultra-short and punchy: strictly 1 to 2 short lines max (under 25 words total, plain text without ** markdown, NEVER write 3-4 lines or paragraphs).";
 
 const DEFAULT_WELCOME_MESSAGE =
   "Welcome {name}!\n\n" +
@@ -54,11 +54,16 @@ const PORT = Number(process.env.PORT || 3000);
 const BOT_TOKEN = (process.env.BOT_TOKEN || "").trim();
 const ADMIN_ID = Number(process.env.ADMIN_ID || "0");
 
+const DEFAULT_ROMANTIC_INTERVAL = Math.min(
+  1440,
+  Math.max(1, Number(process.env.ROMANTIC_INTERVAL_MINUTES || "120") || 120)
+);
+
 let systemInstruction = DEFAULT_SYSTEM_INSTRUCTION;
 let welcomeMessage = DEFAULT_WELCOME_MESSAGE;
 let simulatorBotUsername = "Queens_Girl55_bot";
 let autoRomanticEnabled = true;
-let romanticIntervalMinutes = 20;
+let romanticIntervalMinutes = DEFAULT_ROMANTIC_INTERVAL;
 let lastRomanticAt: string | null = null;
 let telegramBotUsername: string | null = null;
 let telegramConnected = false;
@@ -629,6 +634,30 @@ function pickTelegramFallback(): string {
 
 let hydrogenQuotaExhaustedUntil = 0;
 
+function cleanShortBotText(raw: string, maxLines = 2): string {
+  const withoutPreamble = raw
+    .replace(/^(here\s+is|here's|sure,?\s*here|okay,?\s*here|try\s+this|option\s*\d*)[^\n]*?:\s*\n*/i, "")
+    .replace(/\*\*/g, "")
+    .trim();
+
+  const lines = withoutPreamble
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^["'`]+|["'`]+$/g, "").trim())
+    .filter(Boolean);
+
+  if (lines.length === 0) return "";
+  if (lines.length === 1 && lines[0].length > 170) {
+    const sentences = lines[0].split(/(?<=[.!?।])\s+/).filter(Boolean);
+    if (sentences.length > 2) {
+      return sentences.slice(0, 2).join(" ");
+    }
+  }
+  if (lines.length <= maxLines) {
+    return lines.join("\n");
+  }
+  return lines.slice(0, maxLines).join("\n");
+}
+
 async function generateWithRetry(
   prompt: string,
   chatId?: number,
@@ -682,7 +711,7 @@ async function generateWithRetry(
       });
       let text = "";
       try {
-        text = (response.text || "").trim();
+        text = cleanShortBotText(response.text || "", 2);
       } catch {
         text = "";
       }
@@ -723,14 +752,15 @@ async function generateRomanticSmsText(): Promise<string> {
     const response = await ai.models.generateContent({
       model: "gemini-3.1-flash-lite",
       contents:
-        "Write one short, sweet, tasteful romantic SMS or shayari in Hinglish (max 2 lines, warm and poetic with 1-2 emojis) for a Telegram group.",
+        "Output ONLY 2 short poetic romantic Hinglish lines (maximum 2 lines total, 1-2 emojis) for a Telegram group. " +
+        "Do NOT include any intro like 'Here is...', do NOT use quotes, and do NOT use ** markdown.",
       config: {
         thinkingConfig: {
           thinkingLevel: ThinkingLevel.MINIMAL,
         },
       },
     });
-    const text = (response.text || "").trim();
+    const text = cleanShortBotText(response.text || "", 2);
     if (text) return text;
   } catch {
     // Use curated fallback if Gemini call fails during scheduled tick
@@ -808,6 +838,29 @@ async function telegramApi(
     throw new Error(data.description || `Telegram API error on ${method}`);
   }
   return data.result;
+}
+
+async function safeTelegramSendMessage(payload: Record<string, unknown>) {
+  try {
+    return await telegramApi("sendMessage", payload);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (
+      payload.reply_to_message_id &&
+      /message to (be replied|reply) not found|MESSAGE_ID_INVALID/i.test(msg)
+    ) {
+      const withoutReply = { ...payload };
+      delete withoutReply.reply_to_message_id;
+      return await telegramApi("sendMessage", withoutReply).catch((retryErr) => {
+        console.warn(
+          "[Telegram] Send skipped after target message deleted:",
+          retryErr instanceof Error ? retryErr.message : retryErr
+        );
+        return null;
+      });
+    }
+    throw err;
+  }
 }
 
 async function dispatchRomanticSmsToGroups(): Promise<RomanticFeedItem> {
@@ -898,6 +951,7 @@ interface TelegramUpdate {
   update_id: number;
   message?: {
     message_id: number;
+    date?: number;
     text?: string;
     from?: { id: number; is_bot?: boolean; first_name?: string; username?: string };
     chat: {
@@ -922,14 +976,26 @@ interface TelegramUpdate {
 let pollingOffset = 0;
 let telegramBotId: number | null = null;
 let isPollingLoopActive = false;
+let isStartingPolling = false;
+let pollingStartedAtSec = Math.floor(Date.now() / 1000);
 let pollingAbortController: AbortController | null = null;
+const processedUpdateIds = new Set<number>();
 const processedMessageKeys = new Set<string>();
+const inFlightGroupUserReplies = new Set<string>();
+const recentGroupUserReplyAt = new Map<string, number>();
 
-function markMessageProcessed(chatId: number, messageId: number): boolean {
+function markMessageProcessed(updateId: number, chatId: number, messageId: number): boolean {
   const key = `${chatId}:${messageId}`;
-  if (processedMessageKeys.has(key)) return false;
+  if (processedUpdateIds.has(updateId) || processedMessageKeys.has(key)) {
+    return false;
+  }
+  processedUpdateIds.add(updateId);
   processedMessageKeys.add(key);
-  if (processedMessageKeys.size > 1000) {
+  if (processedUpdateIds.size > 1500) {
+    const oldestUpd = processedUpdateIds.values().next().value;
+    if (oldestUpd !== undefined) processedUpdateIds.delete(oldestUpd);
+  }
+  if (processedMessageKeys.size > 1500) {
     const oldest = processedMessageKeys.values().next().value;
     if (oldest) processedMessageKeys.delete(oldest);
   }
@@ -955,7 +1021,12 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
   const chat = msg.chat;
   const from = msg.from;
 
-  if (!markMessageProcessed(chat.id, msg.message_id)) {
+  if (!markMessageProcessed(update.update_id, chat.id, msg.message_id)) {
+    return;
+  }
+
+  // Skip stale backlog messages from before this container booted (>15s old) so restarts never double-reply
+  if (msg.date && msg.date < pollingStartedAtSec - 15) {
     return;
   }
 
@@ -979,14 +1050,14 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
       });
 
       if (isBotSelf) {
-        await telegramApi("sendMessage", {
+        await safeTelegramSendMessage({
           chat_id: chat.id,
           text:
             "Namaste sabko! Main is group ke admin ki ex hu 😉 Kuch bhi bolo, abhi admin offline hai — baaki main dekh lungi! ✨",
           reply_to_message_id: msg.message_id,
         });
       } else if (!member.is_bot) {
-        await telegramApi("sendMessage", {
+        await safeTelegramSendMessage({
           chat_id: chat.id,
           text: formatWelcomeText(member.first_name || "Dost"),
           reply_to_message_id: msg.message_id,
@@ -1064,7 +1135,7 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
         queryArg || undefined,
         msg.reply_to_message?.from
       );
-      await telegramApi("sendMessage", {
+      await safeTelegramSendMessage({
         chat_id: chat.id,
         text: statsText,
         reply_to_message_id: msg.message_id,
@@ -1074,7 +1145,7 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
 
     if (chat.type === "private") {
       if (from && ADMIN_ID && from.id === ADMIN_ID) {
-        await telegramApi("sendMessage", {
+        await safeTelegramSendMessage({
           chat_id: chat.id,
           text: formatAdminAllStatsText(),
         });
@@ -1082,7 +1153,7 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
         const myText = formatMyStatsText(from?.id ?? chat.id, from?.first_name || "Dost");
         const uname = telegramBotUsername || simulatorBotUsername;
         const promptPayload = getPrivateAddToGroupPayload(uname);
-        await telegramApi("sendMessage", {
+        await safeTelegramSendMessage({
           chat_id: chat.id,
           text: myText,
           reply_markup: {
@@ -1108,7 +1179,7 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
         from.first_name || "Dost",
         chat.type === "group" || chat.type === "supergroup" ? chat.id : undefined
       );
-      await telegramApi("sendMessage", {
+      await safeTelegramSendMessage({
         chat_id: chat.id,
         text: myText,
         reply_to_message_id: msg.message_id,
@@ -1120,7 +1191,7 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
   if (/^\/(adds|invites)(@\w+)?(\s|$)/i.test(text)) {
     if (chat.type === "group" || chat.type === "supergroup") {
       const addsText = formatAddsHistoryText(chat.id, chat.title || `Group ${chat.id}`);
-      await telegramApi("sendMessage", {
+      await safeTelegramSendMessage({
         chat_id: chat.id,
         text: addsText,
         reply_to_message_id: msg.message_id,
@@ -1132,7 +1203,7 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
         undefined,
         isAdminUser ? undefined : from?.id
       );
-      await telegramApi("sendMessage", {
+      await safeTelegramSendMessage({
         chat_id: chat.id,
         text: addsText,
       });
@@ -1158,7 +1229,7 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
     }
     const uname = telegramBotUsername || simulatorBotUsername;
     const promptPayload = getPrivateAddToGroupPayload(uname);
-    await telegramApi("sendMessage", {
+    await safeTelegramSendMessage({
       chat_id: chat.id,
       text: promptPayload.text,
       reply_to_message_id: msg.message_id,
@@ -1200,33 +1271,47 @@ async function handleTelegramUpdate(update: TelegramUpdate) {
     return;
   }
 
-  void telegramApi("sendChatAction", {
-    chat_id: chat.id,
-    action: "typing",
-  }).catch(() => {});
+  const userReplyKey = from ? `${chat.id}:${from.id}` : `${chat.id}:anon`;
+  const lastReplyAt = recentGroupUserReplyAt.get(userReplyKey) ?? 0;
+  if (inFlightGroupUserReplies.has(userReplyKey) || Date.now() - lastReplyAt < 2000) {
+    return;
+  }
+  inFlightGroupUserReplies.add(userReplyKey);
 
   try {
-    const replyText = await generateWithRetry(text, chat.id, from?.first_name);
+    void telegramApi("sendChatAction", {
+      chat_id: chat.id,
+      action: "typing",
+    }).catch(() => {});
+
+    let replyText = "";
+    try {
+      replyText = await generateWithRetry(text, chat.id, from?.first_name);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        "[Telegram] Reply fallback used:",
+        errMsg.length > 220 ? `${errMsg.slice(0, 220)}...` : errMsg
+      );
+      replyText = pickTelegramFallback();
+    }
+
     if (replyText) {
-      await telegramApi("sendMessage", {
+      await safeTelegramSendMessage({
         chat_id: chat.id,
         text: replyText,
         reply_to_message_id: msg.message_id,
       });
+      recentGroupUserReplyAt.set(userReplyKey, Date.now());
     }
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    console.warn("[Telegram] Reply fallback used:", errMsg.length > 220 ? `${errMsg.slice(0, 220)}...` : errMsg);
-    await telegramApi("sendMessage", {
-      chat_id: chat.id,
-      text: pickTelegramFallback(),
-      reply_to_message_id: msg.message_id,
-    });
+  } finally {
+    inFlightGroupUserReplies.delete(userReplyKey);
   }
 }
 
 async function startTelegramPollingIfConfigured(manualStart = false) {
-  if (!BOT_TOKEN || isPollingLoopActive) return;
+  if (!BOT_TOKEN || isPollingLoopActive || isStartingPolling) return;
+  isStartingPolling = true;
 
   const isProdOrKoyeb =
     process.env.NODE_ENV === "production" ||
@@ -1250,6 +1335,7 @@ async function startTelegramPollingIfConfigured(manualStart = false) {
 
     await telegramApi("deleteWebhook", { drop_pending_updates: false }).catch(() => {});
 
+    pollingStartedAtSec = Math.floor(Date.now() / 1000);
     telegramConnected = true;
     telegramConflict = false;
     telegramConflictMessage = null;
@@ -1259,6 +1345,10 @@ async function startTelegramPollingIfConfigured(manualStart = false) {
       let consecutiveConflicts = 0;
       while (telegramConnected) {
         pollingAbortController = new AbortController();
+        const requestSignal =
+          typeof AbortSignal.any === "function"
+            ? AbortSignal.any([pollingAbortController.signal, AbortSignal.timeout(30000)])
+            : pollingAbortController.signal;
         try {
           const updates = (await telegramApi(
             "getUpdates",
@@ -1267,7 +1357,7 @@ async function startTelegramPollingIfConfigured(manualStart = false) {
               timeout: 20,
               allowed_updates: ["message"],
             },
-            pollingAbortController.signal
+            requestSignal
           )) as TelegramUpdate[];
 
           if (consecutiveConflicts > 0) {
@@ -1285,7 +1375,10 @@ async function startTelegramPollingIfConfigured(manualStart = false) {
           }
         } catch (err) {
           if (err instanceof Error && err.name === "AbortError") {
-            break;
+            if (!telegramConnected) {
+              break;
+            }
+            continue;
           }
           const msg = err instanceof Error ? err.message : String(err);
           if (msg.includes("Conflict")) {
@@ -1311,7 +1404,7 @@ async function startTelegramPollingIfConfigured(manualStart = false) {
             continue;
           }
           console.warn("[Telegram] Polling retry after transient error:", msg);
-          await new Promise((r) => setTimeout(r, 4000));
+          await new Promise((r) => setTimeout(r, 1500));
         } finally {
           pollingAbortController = null;
         }
@@ -1323,6 +1416,8 @@ async function startTelegramPollingIfConfigured(manualStart = false) {
     console.warn("[Telegram] Startup verification failed:", err instanceof Error ? err.message : err);
     telegramConnected = false;
     isPollingLoopActive = false;
+  } finally {
+    isStartingPolling = false;
   }
 }
 
@@ -1417,7 +1512,7 @@ async function createApp() {
       autoRomanticEnabled = body.autoRomanticEnabled;
     }
     if (typeof body.romanticIntervalMinutes === "number" && Number.isFinite(body.romanticIntervalMinutes)) {
-      romanticIntervalMinutes = Math.min(180, Math.max(1, Math.trunc(body.romanticIntervalMinutes)));
+      romanticIntervalMinutes = Math.min(1440, Math.max(1, Math.trunc(body.romanticIntervalMinutes)));
     }
     resetRomanticScheduler();
 
@@ -1436,7 +1531,7 @@ async function createApp() {
     welcomeMessage = DEFAULT_WELCOME_MESSAGE;
     simulatorBotUsername = "Queens_Girl55_bot";
     autoRomanticEnabled = true;
-    romanticIntervalMinutes = 20;
+    romanticIntervalMinutes = 120;
     resetRomanticScheduler();
     res.json({
       ok: true,
@@ -1863,6 +1958,9 @@ async function createApp() {
     console.info(`[Server] Received ${signal}, shutting down cleanly...`);
     telegramConnected = false;
     pollingAbortController?.abort();
+    if (BOT_TOKEN && pollingOffset > 0) {
+      void telegramApi("getUpdates", { offset: pollingOffset, timeout: 0 }).catch(() => {});
+    }
     if (romanticTimer) {
       clearInterval(romanticTimer);
       romanticTimer = null;

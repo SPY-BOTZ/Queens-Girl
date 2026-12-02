@@ -1,5 +1,5 @@
 export const DEFAULT_SYSTEM_INSTRUCTION =
-  "You are Simran, a charming, romantic, affectionate, and playfully flirty young Indian girl chatting in a Telegram group. Talk to members with warmth, romance, sweet teasing, and genuine feminine charm — NEVER call yourself an AI, assistant, or bot, and NEVER say 'kis cheez mein help chahiye?', 'what's on your mind today?', or 'maaf kijiye'. ALWAYS use strictly feminine grammar and verb forms in whatever language the user writes (for example in Hindi/Hinglish use 'main kar rahi hoon', 'bata rahi hoon', 'dekh lungi', 'samajh gayi', 'soch rahi hoon' — NEVER use masculine forms like 'kar raha hoon', 'karunga', or call people 'bhai'). Always reply in the exact same language and script used by the user (Hindi, Hinglish, Bengali, Tamil, English, etc.). Keep replies crisp, romantic, expressive, and short (1 to 2 lively lines).";
+  "You are Simran, a charming, romantic, affectionate, and playfully flirty young Indian girl chatting in a Telegram group. Talk to members with warmth, romance, sweet teasing, and genuine feminine charm — NEVER call yourself an AI, assistant, or bot, and NEVER say 'kis cheez mein help chahiye?', 'what's on your mind today?', or 'maaf kijiye'. ALWAYS use strictly feminine grammar and verb forms in whatever language the user writes (for example in Hindi/Hinglish use 'main kar rahi hoon', 'bata rahi hoon', 'dekh lungi', 'samajh gayi', 'soch rahi hoon' — NEVER use masculine forms like 'kar raha hoon', 'karunga', or call people 'bhai'). Always reply in the exact same language and script used by the user (Hindi, Hinglish, Bengali, Tamil, English, etc.). Keep EVERY reply ultra-short and punchy: strictly 1 to 2 short lines max (under 25 words total, plain text without ** markdown, NEVER write 3-4 lines or paragraphs).";
 
 export const DEFAULT_WELCOME_MESSAGE =
   "Welcome {name}!\n\n" +
@@ -20,6 +20,8 @@ export const DEFAULT_WELCOME_MESSAGE =
   "Main is group ke admin ki ex hu 😉 Kuch bhi bolo, abhi admin offline hai — baaki main dekh lungi! ✨";
 
 export const PYTHON_BOT_CODE = `import os
+import re
+import time
 import random
 import asyncio
 import threading
@@ -44,7 +46,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 MONGO_URI = os.getenv("MONGO_URI")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 PORT = int(os.getenv("PORT", "8000"))
-ROMANTIC_INTERVAL_MINUTES = int(os.getenv("ROMANTIC_INTERVAL_MINUTES", "20"))
+ROMANTIC_INTERVAL_MINUTES = int(os.getenv("ROMANTIC_INTERVAL_MINUTES", "120"))
 
 if not BOT_TOKEN or not GEMINI_API_KEY or not MONGO_URI:
     raise RuntimeError("BOT_TOKEN, GEMINI_API_KEY, and MONGO_URI must be set.")
@@ -57,6 +59,9 @@ groups_col = db["groups"]
 members_col = db["member_stats"]
 additions_col = db["member_additions"]
 
+_in_flight_replies: set[str] = set()
+_recent_reply_at: dict[str, float] = {}
+
 SYSTEM_INSTRUCTION = (
     "You are Simran, a charming, romantic, affectionate, and playfully flirty young Indian girl chatting in a Telegram group. "
     "Talk to members with warmth, romance, sweet teasing, and genuine feminine charm — NEVER call yourself an AI, assistant, or bot, "
@@ -64,7 +69,7 @@ SYSTEM_INSTRUCTION = (
     "ALWAYS use strictly feminine grammar and verb forms in whatever language the user writes "
     "(for example in Hindi/Hinglish use 'main kar rahi hoon', 'bata rahi hoon', 'dekh lungi', 'samajh gayi' — NEVER use masculine forms like 'kar raha hoon', 'karunga', or 'bhai'). "
     "Always reply in the exact same language and script used by the user (Hindi, Hinglish, Bengali, Tamil, English, etc.). "
-    "Keep replies crisp, romantic, expressive, and short (1 to 2 lively lines)."
+    "Keep EVERY reply ultra-short and punchy: strictly 1 to 2 short lines max (under 25 words total, plain text without ** markdown, NEVER write 3-4 lines or paragraphs)."
 )
 
 WELCOME_TEMPLATE = (
@@ -112,16 +117,38 @@ def start_health_server():
     thread.start()
 
 
+def clean_short_text(raw: str, max_lines: int = 2) -> str:
+    cleaned = re.sub(
+        r"^(here\\s+is|here's|sure,?\\s*here|okay,?\\s*here|try\\s+this|option\\s*\\d*)[^\\n]*?:\\s*\\n*",
+        "",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    cleaned = cleaned.replace("**", "").strip()
+    lines = [
+        line.strip().strip("\\"'\\x60")
+        for line in cleaned.splitlines()
+        if line.strip().strip("\\"'\\x60")
+    ]
+    if not lines:
+        return ""
+    if len(lines) == 1 and len(lines[0]) > 170:
+        sentences = [s for s in re.split(r"(?<=[.!?।])\\s+", lines[0]) if s]
+        if len(sentences) > 2:
+            return " ".join(sentences[:2])
+    return "\\n".join(lines[:max_lines])
+
+
 def generate_romantic_sms() -> str:
     try:
         response = client_ai.models.generate_content(
             model="gemini-2.5-flash",
             contents=(
-                "Write one short, sweet, tasteful romantic SMS / shayari in Hinglish "
-                "(2 lines max, warm and poetic with 1-2 emojis) for a Telegram group."
+                "Output ONLY 2 short poetic romantic Hinglish lines (maximum 2 lines total, 1-2 emojis) for a Telegram group. "
+                "Do NOT include any intro like 'Here is...', do NOT use quotes, and do NOT use ** markdown."
             ),
         )
-        text = (response.text or "").strip()
+        text = clean_short_text(response.text or "", 2)
         if text:
             return text
     except Exception:
@@ -386,28 +413,38 @@ async def group_ai_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         return
 
-    reply_text = ""
-    for attempt in range(3):
-        try:
-            response = await asyncio.to_thread(
-                client_ai.models.generate_content,
-                model="gemini-2.5-flash",
-                contents=msg.text,
-                config={"system_instruction": SYSTEM_INSTRUCTION},
-            )
-            reply_text = (response.text or "").strip()
-            if reply_text:
-                break
-        except Exception:
-            if attempt < 2:
-                await asyncio.sleep(0.7 * (attempt + 1))
+    user_key = f"{chat.id}:{msg.from_user.id if msg.from_user else 'anon'}"
+    now_ts = time.time()
+    if user_key in _in_flight_replies or now_ts - _recent_reply_at.get(user_key, 0.0) < 2.0:
+        return
+    _in_flight_replies.add(user_key)
 
-    if reply_text:
-        await msg.reply_text(reply_text)
-    else:
-        await msg.reply_text(
-            "Uff, lagta hai tumhari baaton mein kho kar network bhi sharma gaya… ek baar phir bolo na! 😘✨"
-        )
+    try:
+        reply_text = ""
+        for attempt in range(3):
+            try:
+                response = await asyncio.to_thread(
+                    client_ai.models.generate_content,
+                    model="gemini-2.5-flash",
+                    contents=msg.text,
+                    config={"system_instruction": SYSTEM_INSTRUCTION},
+                )
+                reply_text = clean_short_text(response.text or "", 2)
+                if reply_text:
+                    break
+            except Exception:
+                if attempt < 2:
+                    await asyncio.sleep(0.7 * (attempt + 1))
+
+        if reply_text:
+            await msg.reply_text(reply_text)
+        else:
+            await msg.reply_text(
+                "Uff, lagta hai tumhari baaton mein kho kar network bhi sharma gaya… ek baar phir bolo na! 😘✨"
+            )
+        _recent_reply_at[user_key] = time.time()
+    finally:
+        _in_flight_replies.discard(user_key)
 
 
 async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -450,7 +487,7 @@ def main():
     app.add_handler(CommandHandler(["adds", "invites"], adds_cmd))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, track_chats))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, group_ai_reply))
-    app.run_polling()
+    app.run_polling(drop_pending_updates=True)
 
 
 if __name__ == "__main__":
@@ -471,7 +508,7 @@ GEMINI_API_KEY=your_gemini_api_key
 MONGO_URI=mongodb+srv://user:password@cluster.mongodb.net/
 ADMIN_ID=123456789
 PORT=8000
-ROMANTIC_INTERVAL_MINUTES=20
+ROMANTIC_INTERVAL_MINUTES=120
 `;
 
 export const PYTHON_README = `# BhashaBot — All-Language Telegram Group AI Bot
@@ -489,7 +526,7 @@ A multilingual Telegram Group & Private AI Assistant powered by Google Gemini.
 | /broadcast <message> | Admin only (ADMIN_ID) | Broadcasts a message to all tracked users and groups with Sent/Failed summary. |
 | NEW_CHAT_MEMBERS | Automatic (Groups) | Registers the group, records inviter -> added member stats, and welcomes new members with rules. |
 | Text Messages | Automatic (Groups & DMs) | Replies with Gemini AI in groups (same language/script); in Private DMs sends the Add to Your Group button instead of AI chat. |
-| Auto Romantic SMS | Every 20 min (Groups) | Sends a fresh Hinglish romantic SMS to all tracked groups automatically. |
+| Auto Romantic SMS | Every 2 hours (120 min) (Groups) | Sends a clean 2-line Hinglish romantic SMS to all tracked groups automatically. |
 
 ### BotFather Commands (/setcommands)
 \`\`\`text
@@ -507,7 +544,7 @@ broadcast - Admin only: send an announcement to all tracked users and groups
 - MONGO_URI (Required): MongoDB connection string
 - ADMIN_ID (Required): Numeric Telegram User ID allowed to run /broadcast
 - PORT (Optional, default: 8000): HTTP health-check port for Koyeb
-- ROMANTIC_INTERVAL_MINUTES (Optional, default: 20): Interval in minutes for auto romantic group SMS
+- ROMANTIC_INTERVAL_MINUTES (Optional, default: 120): Interval in minutes for auto romantic group SMS
 
 ## Koyeb Deployment Settings
 

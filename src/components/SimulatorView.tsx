@@ -120,7 +120,7 @@ export function SimulatorView({ chats, status, onRefreshData }: SimulatorViewPro
     status?.autoRomanticEnabled ?? true
   );
   const [romanticIntervalMinutes, setRomanticIntervalMinutes] = useState<number>(
-    status?.romanticIntervalMinutes ?? 20
+    status?.romanticIntervalMinutes ?? 120
   );
   const [savingConfig, setSavingConfig] = useState<boolean>(false);
   const [configSaved, setConfigSaved] = useState<boolean>(false);
@@ -730,7 +730,7 @@ export function SimulatorView({ chats, status, onRefreshData }: SimulatorViewPro
           </div>
         </section>
 
-        {/* System Instruction & 20-min Romantic SMS */}
+        {/* System Instruction & Auto Romantic SMS */}
         <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-slate-900">Bot Prompt & Automation</h2>
@@ -782,14 +782,16 @@ export function SimulatorView({ chats, status, onRefreshData }: SimulatorViewPro
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-slate-500">Interval (minutes)</span>
+              <span className="text-xs text-slate-500">Interval (minutes · 120 = 2h)</span>
               <input
                 type="number"
                 min={1}
-                max={180}
+                max={1440}
                 value={romanticIntervalMinutes}
                 onChange={(e) =>
-                  setRomanticIntervalMinutes(Math.max(1, Number(e.target.value) || 20))
+                  setRomanticIntervalMinutes(
+                    Math.min(1440, Math.max(1, Number(e.target.value) || 120))
+                  )
                 }
                 className="w-20 px-2.5 py-1 text-xs font-mono tabular-nums text-right bg-white border border-slate-200 rounded-lg"
               />

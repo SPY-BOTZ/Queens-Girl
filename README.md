@@ -1,6 +1,6 @@
 # BhashaBot — All-Language Telegram Group AI Bot
 
-A multilingual Telegram Group & Private AI Assistant powered by Google Gemini. It automatically replies in the exact same language and script used by the user (Hindi, Hinglish, Bengali, Tamil, English, and more), greets newly joined group members with group rules, sends scheduled romantic Hinglish messages to tracked groups every 20 minutes, and supports admin-only `/broadcast` announcements.
+A multilingual Telegram Group & Private AI Assistant powered by Google Gemini. It automatically replies in the exact same language and script used by the user (Hindi, Hinglish, Bengali, Tamil, English, and more), greets newly joined group members with group rules, sends scheduled 2-line romantic Hinglish messages to tracked groups every 2 hours (120 minutes), and supports admin-only `/broadcast` announcements.
 
 ---
 
@@ -15,7 +15,7 @@ A multilingual Telegram Group & Private AI Assistant powered by Google Gemini. I
 | `/broadcast <message>` | Admin only (`ADMIN_ID`) | Broadcasts `<message>` to all deduplicated tracked users (`users_col`) and groups (`groups_col`) with a `0.05s` rate-limit delay and returns `Sent` / `Failed` counts. |
 | `NEW_CHAT_MEMBERS` | Automatic (Groups) | Registers the group in `groups_col`, records who added each new member, and welcomes them with Gate.io community rules followed by the admin's ex greeting. |
 | Any text message (non-command) | Automatic (Groups & DMs) | Replies with Gemini AI in the exact same language in groups; in Private DMs sends the **Add to Your Group** prompt and button (no direct AI chat). |
-| Scheduled Romantic SMS | Automatic (Every 20 min) | Sends a fresh Hinglish romantic SMS / shayari to all tracked groups every `ROMANTIC_INTERVAL_MINUTES` (default: `20` minutes). |
+| Scheduled Romantic SMS | Automatic (Every 2 hours) | Sends a clean 2-line Hinglish romantic SMS / shayari to all tracked groups every `ROMANTIC_INTERVAL_MINUTES` (default: `120` minutes). |
 
 ### BotFather Command List (Optional `/setcommands`)
 
@@ -42,7 +42,7 @@ broadcast - Admin only: send an announcement to all tracked users and groups
 | `MONGO_URI` | Yes | — | MongoDB connection string (`telegram_ai_bot` database with `users` and `groups` collections). |
 | `ADMIN_ID` | Yes | `0` | Numeric Telegram User ID allowed to execute `/broadcast`. |
 | `PORT` | No | `8000` | Port bound by the built-in HTTP health-check server (`0.0.0.0:$PORT`, path `/`). |
-| `ROMANTIC_INTERVAL_MINUTES` | No | `20` | Interval in minutes between automatic romantic group messages. |
+| `ROMANTIC_INTERVAL_MINUTES` | No | `120` | Interval in minutes between automatic romantic group messages (120 = 2 hours). |
 
 ### Web Studio (`server.ts`) — BhashaBot Studio
 
@@ -52,6 +52,7 @@ broadcast - Admin only: send an announcement to all tracked users and groups
 | `BOT_TOKEN` | No | — | Optional Telegram Bot token to run live polling directly from the Express server. |
 | `ADMIN_ID` | No | `0` | Numeric Telegram User ID authorized for `/broadcast` when live polling is enabled. |
 | `PORT` | No | `3000` | HTTP port for the Express + Vite full-stack server. |
+| `ROMANTIC_INTERVAL_MINUTES` | No | `120` | Interval in minutes between automatic romantic group messages (120 = 2 hours). |
 | `APP_URL` | No | — | Hosted application URL injected at runtime. |
 
 ---
@@ -79,7 +80,7 @@ If deploying only the Python files (`bot.py`, `requirements.txt`, `Procfile`):
    - **Build Command:** `pip install -r requirements.txt`
    - **Run Command:** `python bot.py`
    - **Exposed Port:** `8000` (HTTP health check path: `/`)
-4. Add all required environment variables (`BOT_TOKEN`, `GEMINI_API_KEY`, `MONGO_URI`, `ADMIN_ID`, `PORT=8000`, `ROMANTIC_INTERVAL_MINUTES=20`).
+4. Add all required environment variables (`BOT_TOKEN`, `GEMINI_API_KEY`, `MONGO_URI`, `ADMIN_ID`, `PORT=8000`, `ROMANTIC_INTERVAL_MINUTES=120`).
 5. Click **Deploy**.
 
 ---
