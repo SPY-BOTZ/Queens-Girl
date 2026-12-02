@@ -728,7 +728,7 @@ async function generateWithRetry(
       const errMsg = err instanceof Error ? err.message : String(err);
       const shortMsg = errMsg.length > 220 ? `${errMsg.slice(0, 220)}...` : errMsg;
       console.warn(`[Gemini] Attempt ${i + 1} (${model}) failed: ${shortMsg}`);
-      if (/API_KEY|401|403/i.test(errMsg)) {
+      if (/API_KEY|401|403|FAILED_PRECONDITION|location is not supported/i.test(errMsg)) {
         break;
       }
       if (/429|RESOURCE_EXHAUSTED|quota/i.test(errMsg)) {
